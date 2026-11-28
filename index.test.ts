@@ -316,7 +316,13 @@ it('steps through versions, shows the code and what changed, restores one, and r
   expect(nodeOf(view, 'html')).toMatchObject({ html: '<p>two</p>\n<p>same</p>', label: 'Mock', errors: `error:${app}/mock@2` })
   expect(nodeOf(view, 'copy')).toMatchObject({ label: 'Copy', text: '<p>two</p>\n<p>same</p>' })
   expect(nodeOf(view, 'download')).toMatchObject({ filename: 'mock-v2.html', mimeType: 'text/html' })
-  expect(buttons(view).map((b) => b.label)).toEqual(['‹', '‹', '›', 'Preview', 'Code', 'Changes'])
+  expect(buttons(view).map((b) => b.label)).toEqual(['‹', '‹', '›'])
+  expect(nodeOf(view, 'segmented')).toMatchObject({
+    label: 'Show',
+    value: 'preview',
+    action: 'tab',
+    options: [{ value: 'preview', label: 'Preview' }, { value: 'code', label: 'Code' }, { value: 'changes', label: 'Changes' }],
+  })
   // The rarer actions are in ⋯; the dock is beside the chat already.
   expect(menuLabels(view)).toEqual([['Open in browser', 'Rename', 'Delete']])
 

@@ -347,23 +347,13 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       ],
     }
 
-    const tabs: ExtensionView[] = [
-      { type: 'button', label: artifact.type === 'code' ? 'Code' : 'Preview', variant: tab === 'preview' ? 'primary' : 'ghost', action: { name: 'tab', value: 'preview' } },
-      ...(artifact.type === 'code'
-        ? []
-        : [{ type: 'button', label: 'Code', variant: tab === 'code' ? 'primary' : 'ghost', action: { name: 'tab', value: 'code' } } as ExtensionView]),
-      ...(before
-        ? [
-            {
-              type: 'button',
-              label: 'Changes',
-              variant: tab === 'changes' ? 'primary' : 'ghost',
-              action: { name: 'tab', value: 'changes' },
-              hint: `What changed from v${before.n}`,
-            } as ExtensionView,
-          ]
-        : []),
+    const tabOptions = [
+      { value: 'preview', label: artifact.type === 'code' ? 'Code' : 'Preview' },
+      ...(artifact.type === 'code' ? [] : [{ value: 'code', label: 'Code' }]),
+      ...(before ? [{ value: 'changes', label: 'Changes', hint: `What changed from v${before.n}` }] : []),
     ]
+    const tabs: ExtensionView[] =
+      tabOptions.length > 1 ? [{ type: 'segmented', label: 'Show', value: tab, action: 'tab', options: tabOptions }] : []
     const actions: ExtensionView[] = [
       { type: 'copy', text: content, label: 'Copy' },
       { type: 'download', text: content, filename: `${artifact.slug}-v${shown.n}.${ext}`, mimeType: MIME[ext] ?? 'text/plain', label: 'Download' },
@@ -466,7 +456,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       children: [
         header,
         // One tab alone (a code file's) needs no switch.
-        { type: 'row', justify: 'between', children: [{ type: 'row', children: tabs.length > 1 ? tabs : [] }, { type: 'row', children: actions }] },
+        { type: 'row', justify: 'between', children: [{ type: 'row', children: tabs }, { type: 'row', children: actions }] },
         { type: 'stack', gap: 'normal', children: [...rename, ...old, ...problem] },
         body,
       ],
@@ -527,7 +517,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           type: 'empty',
           text: found.length || library.query.trim() ? 'Pick an artifact.' : 'Ask an agent in a space for a page, app, chart, diagram or document, and it shows here.',
         }
-    return { type: 'split', side, main }
+    return { type: 'split', side, main, open: !!artifact }
   }
 
   // The chat the Fix goes to: the one that made that version, if it's still there; else the space.
