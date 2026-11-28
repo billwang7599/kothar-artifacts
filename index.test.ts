@@ -250,9 +250,32 @@ it('docks beside the chat in spaces, and has a library popup with a launcher and
   const ours = (chatId: string) => panelsOf(chatId).filter((p) => p.extension === 'artifacts')
   const library = { extension: 'artifacts', id: 'library', title: 'Artifacts', placement: 'popup', shortcut: 'Mod+Shift+A', launcher: true }
   // The launcher opens the library, not the dock.
-  expect(ours(app)).toEqual([{ extension: 'artifacts', id: 'artifacts', title: 'Artifacts', placement: 'dock' }, library])
+  // The dock isn't a tab: the right sidebar lists the space's artifacts instead ('list'), each opening in the library.
+  expect(ours(app)).toEqual([
+    { extension: 'artifacts', id: 'artifacts', title: 'Artifacts', placement: 'dock', tab: false },
+    { extension: 'artifacts', id: 'list', title: 'Artifacts' },
+    library,
+  ])
   // Home keeps none, but the library opens there too.
   expect(ours('main')).toEqual([library])
+})
+
+it("lists the space's artifacts in the sidebar tab one line each, never drawn there, and a row opens it in the library", async () => {
+  const { create, tool, panel, library } = await start()
+  const app = create('App')
+  await tool(app, 'create_artifact', { title: 'Plan', type: 'markdown', content: '# A long document\n\nWith a lot of text.' })
+  await tool(app, 'create_artifact', { title: 'Page', type: 'html', content: PAGE })
+  // The library was left searching for something else.
+  await library(app, { name: 'search', value: 'nothing like it' })
+  const tab = await panel(app, undefined, 'list')
+  const rows = nodeOf(tab, 'list')!.items
+  expect(rows.map((r) => r.label)).toEqual(['Page', 'Plan'])
+  expect(rows[1]).toMatchObject({ detail: "Document · v1", popup: 'library', action: { name: 'open', value: { space: app, slug: 'plan' } } })
+  // Nothing of an artifact itself is drawn in the tab.
+  expect(nodes(tab).some((n) => n.type === 'markdown' || n.type === 'html')).toBe(false)
+  await panel(app, rows[1]!.action, 'list')
+  const opened = await library(app)
+  expect(nodes(opened)).toContainEqual({ type: 'markdown', text: '# A long document\n\nWith a lot of text.' })
 })
 
 it('previews each type as it should look, sandboxed and offline', async () => {
