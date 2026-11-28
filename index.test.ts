@@ -248,12 +248,12 @@ it('docks beside the chat in spaces, and has a library popup with a launcher and
     return shown?.type === 'chat.extensions' ? shown.panels : []
   }
   const ours = (chatId: string) => panelsOf(chatId).filter((p) => p.extension === 'artifacts')
-  const library = { extension: 'artifacts', id: 'library', title: 'Artifacts', placement: 'popup', shortcut: 'Mod+Shift+A', launcher: true }
+  const library = { extension: 'artifacts', id: 'library', title: 'Artifacts', icon: 'layers', placement: 'popup', shortcut: 'Mod+Shift+A', launcher: true }
   // The launcher opens the library, not the dock.
   // The dock isn't a tab: the right sidebar lists the space's artifacts instead ('list'), each opening in the library.
   expect(ours(app)).toEqual([
-    { extension: 'artifacts', id: 'artifacts', title: 'Artifacts', placement: 'dock', tab: false },
-    { extension: 'artifacts', id: 'list', title: 'Artifacts' },
+    { extension: 'artifacts', id: 'artifacts', title: 'Artifacts', icon: 'layers', placement: 'dock', tab: false },
+    { extension: 'artifacts', id: 'list', title: 'Artifacts', icon: 'layers' },
     library,
   ])
   // Home keeps none, but the library opens there too.

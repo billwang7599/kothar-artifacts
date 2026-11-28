@@ -755,6 +755,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         // This space's artifacts, beside the chat. It slides in when an agent makes or changes one.
         id: 'artifacts',
         title: 'Artifacts',
+        icon: 'layers',
         placement: 'dock',
         // The right sidebar lists them instead (the 'list' tab): an artifact is too much to read there.
         tab: false,
@@ -796,6 +797,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         // This space's artifacts as a tab in the right sidebar, one line each; a row opens the artifact in the library.
         id: 'list',
         title: 'Artifacts',
+        icon: 'layers',
         shown: (chat, { host }) => !!spaceOf(host, chat.id),
         render(chat, { host }) {
           const space = spaceOf(host, chat.id)
@@ -815,6 +817,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         // Every space's artifacts, in a popup over the chat: from the sidebar's launcher or ⌘⇧A, in any chat.
         id: 'library',
         title: 'Artifacts',
+        icon: 'layers',
         placement: 'popup',
         shortcut: 'Mod+Shift+A',
         launcher: true,
