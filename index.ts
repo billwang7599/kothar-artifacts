@@ -69,6 +69,12 @@ const errorKey = (artifact: Artifact, n: number) => `${keyOf(artifact)}@${n}`
 const isOpen = (state: ViewState, artifact: Artifact) => state.open !== undefined && keyOf(artifact) === `${state.open.space}/${state.open.slug}`
 
 /** How long ago, briefly: just now, 5m, 3h, 2d, or the date. */
+/** An error's first line, as one plain sentence: the stack under it goes in Details. */
+export function plainError(error: string) {
+  const first = error.split('\n').find((line) => line.trim())?.trim() ?? 'It stopped with an error'
+  return first.replace(/^Uncaught\s+/, '')
+}
+
 export function ago(at: string, now = Date.now()) {
   const seconds = Math.max(0, (now - Date.parse(at)) / 1000)
   if (seconds < 60) return 'just now'
@@ -235,7 +241,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           justify: 'between',
           children: [
             { type: 'heading', text: 'This space', hint: 'Every space’s artifacts are in the Artifacts library, in the sidebar' },
-            ...(state.open ? [{ type: 'button', label: 'Back', variant: 'ghost', action: { name: 'list', value: false } } as ExtensionView] : []),
+            ...(state.open ? [{ type: 'button', label: '← Back', variant: 'ghost', action: { name: 'list', value: false }, hint: 'Back to the open artifact' } as ExtensionView] : []),
           ],
         },
         { type: 'search', key: space.id, value: state.query, placeholder: 'Search this space', action: 'search' },
@@ -398,7 +404,8 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
             title: sent.has(errorAt) ? 'Sent to the agent to fix' : 'This page hit an error',
             badges: [{ text: `v${shown.n}`, tone: 'muted' }],
             children: [
-              { type: 'code', text: error, maxLines: 12 },
+              { type: 'text', text: plainError(error), small: true },
+              { type: 'section', title: 'Details', open: false, children: [{ type: 'code', text: error, maxLines: 12 }] },
               {
                 type: 'row',
                 children: [
@@ -477,7 +484,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       if (artifact) library.open = { space: artifact.spaceId, slug: artifact.slug }
       else delete library.open
     }
-    const scope = library.space ? (names.get(library.space) ?? 'This space') : 'All spaces'
+    const scope = library.space ? (names.get(library.space) ?? 'This space') : 'All artifacts'
     const filter: ExtensionView = {
       type: 'menu',
       label: 'Show artifacts from',
@@ -780,7 +787,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
             else delete state.open
           }
           if (state.list || !artifact) return spaceList(host, space, state)
-          const back: ExtensionView = { type: 'button', label: '‹', variant: 'ghost', action: { name: 'list', value: true }, hint: 'This space’s artifacts' }
+          const back: ExtensionView = { type: 'button', label: '← This space', variant: 'ghost', action: { name: 'list', value: true }, hint: 'Back to this space’s artifacts' }
           return artifactView(host, artifact, state, { back })
         },
         async onAction(action: ExtensionAction, chat, { host }) {

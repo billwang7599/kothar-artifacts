@@ -201,7 +201,7 @@ it('steps through versions, shows the code and what changed, restores one, and r
   expect(nodeOf(view, 'html')).toMatchObject({ html: '<p>two</p>\n<p>same</p>', label: 'Mock', errors: `error:${app}/mock@2` })
   expect(nodeOf(view, 'copy')).toMatchObject({ label: 'Copy', text: '<p>two</p>\n<p>same</p>' })
   expect(nodeOf(view, 'download')).toMatchObject({ filename: 'mock-v2.html', mimeType: 'text/html' })
-  expect(buttons(view).map((b) => b.label)).toEqual(['‹', '‹', '›'])
+  expect(buttons(view).map((b) => b.label)).toEqual(['← This space', '‹', '›'])
   expect(nodeOf(view, 'segmented')).toMatchObject({
     label: 'Show',
     value: 'preview',
@@ -262,7 +262,7 @@ it('lists and searches only this space’s artifacts beside the chat, a worker�
 
   let view = await panel(app, { name: 'list', value: true })
   expect(listed(view)).toEqual(['Notes', 'Sales chart'])
-  expect(buttons(view).map((b) => b.label)).toEqual(['Back'])
+  expect(buttons(view).map((b) => b.label)).toEqual(['← Back'])
   view = await panel(app, { name: 'search', value: 'chart' })
   expect(listed(view)).toEqual(['Sales chart'])
   view = await panel(app, { name: 'search', value: 'nothing like it' })
@@ -301,7 +301,7 @@ it('keeps a library of every space’s artifacts in a popup, filtered by space a
   expect(nodeOf(view, 'list')!.items[1]).toMatchObject({ selected: true })
   expect(nodeOf(view, 'list')!.items[0]!.badges).toBeUndefined()
   expect(nodeOf(view, 'search')).toMatchObject({ autofocus: true, submit: 'go' })
-  expect(texts(view)).toContain('All spaces')
+  expect(texts(view)).toContain('All artifacts')
   // The space filter: All, then each space (Home keeps none, so isn't one).
   expect(menuLabels(view)[0]).toEqual(['All spaces', 'App', 'Other'])
 
@@ -366,7 +366,10 @@ it('shows a page’s error and sends it to the agent that made that version to f
   view = await panel(app, { name: errors, value: 'ReferenceError: chart is not defined' })
   const card = nodeOf(view, 'card')!
   expect(card.title).toBe('This page hit an error')
-  expect(nodeOf(card, 'code')!.text).toBe('ReferenceError: chart is not defined')
+  expect(nodeOf(card, 'text')!.text).toBe('ReferenceError: chart is not defined')
+  const details = nodeOf(card, 'section')!
+  expect(details).toMatchObject({ title: 'Details', open: false })
+  expect(nodeOf(details, 'code')!.text).toBe('ReferenceError: chart is not defined')
   const prompts = sessions.length
   view = await panel(app, { name: 'fix', value: 1 })
   expect(nodeOf(view, 'card')!.title).toBe('Sent to the agent to fix')

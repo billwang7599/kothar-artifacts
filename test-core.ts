@@ -86,7 +86,7 @@ export async function start() {
 // Every node of a view, depth first.
 export function nodes(view: ExtensionView): ExtensionView[] {
   const children =
-    view.type === 'stack' || view.type === 'row' || view.type === 'card' ? view.children : view.type === 'split' ? [view.side, view.main] : []
+    view.type === 'stack' || view.type === 'row' || view.type === 'card' || view.type === 'section' ? view.children : view.type === 'split' ? [view.side, view.main] : []
   return [view, ...children.flatMap(nodes)]
 }
 export const nodeOf = <T extends ExtensionView['type']>(view: ExtensionView, type: T) =>

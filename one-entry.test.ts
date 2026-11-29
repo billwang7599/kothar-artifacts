@@ -42,7 +42,7 @@ it('opens on this space in a worker too', async () => {
 it('opens on all spaces in Home, which keeps none of its own, without Open beside chat', async () => {
   const { library } = await twoSpaces()
   const view = await library('main')
-  expect(heading(view)).toBe('All spaces')
+  expect(heading(view)).toBe('All artifacts')
   expect(listed(view)).toEqual(['Other chart', 'Sales chart'])
   expect(checked(view)).toEqual(['All spaces'])
   expect(button(view, 'Open beside chat')).toBeUndefined()
@@ -64,7 +64,7 @@ it('keeps each chat’s scope and open artifact its own', async () => {
 
   // Back in the first chat, it reopens where that chat left it.
   view = await library(app)
-  expect(heading(view)).toBe('All spaces')
+  expect(heading(view)).toBe('All artifacts')
   expect(nodeOf(view, 'search')!.value).toBe('chart')
   expect(nodeOf(view, 'list')!.items.find((i) => i.selected)!.label).toBe('Other chart')
 })
@@ -74,7 +74,7 @@ it('picks all spaces or any one space from the ⋯ filter', async () => {
   let view = await library(app)
   expect(filter(view).items.flatMap((i) => ('label' in i ? [i.label] : []))).toEqual(['All spaces', 'App', 'Other'])
   view = await library(app, { name: 'space', value: null })
-  expect(heading(view)).toBe('All spaces')
+  expect(heading(view)).toBe('All artifacts')
   expect(checked(view)).toEqual(['All spaces'])
   expect(nodeOf(view, 'list')!.items.find((i) => i.label === 'Other chart')!.detail).toMatch(/^Other · /)
   view = await library(app, { name: 'space', value: other })
