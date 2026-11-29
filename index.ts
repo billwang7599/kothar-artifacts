@@ -289,14 +289,14 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
               },
             ]
           : []),
-        { label: 'Rename', action: { name: 'renaming', value: true } },
+        { label: 'Rename…', action: { name: 'renaming', value: true } },
         { type: 'divider' as const },
         {
           label: 'Delete',
           action: { name: 'delete', value: keyOf(artifact) },
           danger: true,
           confirm: {
-            text: `Delete the artifact "${artifact.title}"?`,
+            text: `Delete the artifact “${artifact.title}”?`,
             body: `${artifact.versions.length === 1 ? 'It goes' : `All ${artifact.versions.length} versions go`}, with its files in its space.`,
             ok: 'Delete',
             danger: true,

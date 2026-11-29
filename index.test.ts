@@ -209,7 +209,7 @@ it('steps through versions, shows the code and what changed, restores one, and r
     options: [{ value: 'preview', label: 'Preview' }, { value: 'code', label: 'Code' }, { value: 'changes', label: 'Changes' }],
   })
   // The rarer actions are in ⋯; the dock is beside the chat already.
-  expect(menuLabels(view)).toEqual([['Open in browser', 'Rename', 'Delete']])
+  expect(menuLabels(view)).toEqual([['Open in browser', 'Rename…', 'Delete']])
 
   view = await panel(app, { name: 'tab', value: 'changes' })
   expect(texts(view)).toContain('v1 → v2: 1 added, 1 removed')
@@ -320,7 +320,7 @@ it('keeps a library of every space’s artifacts in a popup, filtered by space a
   view = await library(app, { name: 'open', value: { space: other, slug: 'other-chart' } })
   expect(texts(view)).toContain('Other chart')
   expect(button(view, 'Open beside chat')).toMatchObject({ action: { name: 'beside', value: { space: other, slug: 'other-chart' } } })
-  expect(menuLabels(view).at(-1)).toEqual(['Open in browser', 'Rename', 'Delete'])
+  expect(menuLabels(view).at(-1)).toEqual(['Open in browser', 'Rename…', 'Delete'])
   expect(nodeOf(view, 'html')).toBeDefined()
 
   // Open beside chat: the popup closes, and the dock opens to it beside this chat, though it's another space's.
