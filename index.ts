@@ -35,9 +35,9 @@ import {
 // What agents make for the user to look at, use or keep, as Claude's artifacts are: web pages and small apps, React
 // components, SVGs, Mermaid diagrams, Markdown documents and code files. Notes are the user's own documents; artifacts
 // are what agents build. Every change is a new version, the old ones kept. A space's show in a panel docked beside the
-// chat (listed one line each in the right sidebar's tab, a row opening it in the library), which opens by itself when an agent makes or changes one, and as a card in
-// the transcript; every space's are in the library, a popup (⌘⇧A, or Artifacts in the sidebar). Pages draw in Kothar's sandboxed frame: scripts run, but nothing reaches Kothar, its token or the network.
-// Everything is local: no links to share.
+// chat, which opens by itself when an agent makes or changes one, and as a card in the transcript. The library, a popup
+// (⌘⇧A, or the Artifacts launcher), opens on the chat's space and lists any space's. Pages draw in Kothar's sandboxed
+// frame: scripts run, but nothing reaches Kothar, its token or the network. Everything is local: no links to share.
 
 export { applyEdits, MAX_CONTENT_BYTES, slugOf } from './store.ts'
 export { diffLines } from './diff.ts'
@@ -52,9 +52,8 @@ export const openerFor = (platform: string, path: string): [string, string[]] =>
 type Tab = 'preview' | 'code' | 'changes'
 
 // What a view of artifacts shows: an artifact (by space and name) at a version (the latest when absent) and a tab, the
-// search, and whether its title is being edited. The dock beside a chat keeps one per chat, with list: showing the
-// space's list rather than an artifact. The library popup keeps one for every chat, with space: the space it's showing
-// (all of them when absent).
+// search, and whether its title is being edited. Each chat keeps one for its dock, with list: showing the space's list
+// rather than an artifact, and one for its library, with space: the space it's showing (all of them when absent).
 type ViewState = {
   open?: { space: string; slug: string }
   version?: number
@@ -138,6 +137,16 @@ const WEB_HINT =
 
 const fresh = (): ViewState => ({ tab: 'preview', query: '', renaming: false })
 
+// The web switch of the chat's own space, named inline, since a switch's setting is always the panel's space.
+const webSwitch = (space: string): ExtensionView => ({
+  type: 'stack',
+  gap: 'tight',
+  children: [
+    { type: 'switch', setting: 'web', hint: WEB_HINT },
+    { type: 'text', text: `Lets ${space}’s artifacts load scripts, styles, fonts and images from https sites, which see each request.`, small: true, tone: 'muted' },
+  ],
+})
+
 export function createArtifactsExtension({ platform = process.platform }: { platform?: string } = {}): Extension {
   const docks = new Map<string, DockState>()
   const dockOf = (chatId: string) => {
@@ -145,8 +154,13 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     if (!state) docks.set(chatId, (state = { ...fresh(), list: false }))
     return state
   }
-  // One library for every chat: it opens where the user left it, whichever chat they're in.
-  const library: LibraryState = fresh()
+  const libraries = new Map<string, LibraryState>()
+  // A chat's library opens on its own space (all of them in Home), then where the user left it in that chat.
+  const libraryOf = (host: ExtensionHost, chatId: string) => {
+    let state = libraries.get(chatId)
+    if (!state) libraries.set(chatId, (state = { ...fresh(), ...(spaceOf(host, chatId) && { space: spaceOf(host, chatId)!.id }) }))
+    return state
+  }
   // Errors pages reported, by artifact and version, and the ones sent back to an agent to fix.
   const errors = new Map<string, string>()
   const sent = new Set<string>()
@@ -206,33 +220,6 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     ...(artifact.description && { hint: artifact.description }),
   })
 
-  // The right sidebar's tab: this space's artifacts, one line each, newest first. A row opens the artifact in the library
-  // popup; the tab never draws one, since the sidebar is a menu, too narrow to read a page or a document in.
-  const tabView = (host: ExtensionHost, space: ChatDetail): ExtensionView => {
-    const found = matching(host, [space], '')
-    return {
-      type: 'stack',
-      gap: 'normal',
-      children: [
-        {
-          type: 'list',
-          label: 'Artifacts',
-          items: found.map((a) => ({
-            key: keyOf(a),
-            label: a.title,
-            detail: `${badgeOf(a)} · v${latest(a).n}`,
-            action: { name: 'open', value: { space: a.spaceId, slug: a.slug } },
-            popup: 'library',
-            hint: a.description && a.description !== a.title ? a.description : 'Open it',
-          })),
-          empty: 'No artifacts in this space yet. Ask an agent for a page, app, chart, diagram or document.',
-        },
-        { type: 'divider' },
-        { type: 'switch', setting: 'web', hint: WEB_HINT },
-      ],
-    }
-  }
-
   // The dock's list: this space's artifacts, searched. Every space's are in the library.
   const spaceList = (host: ExtensionHost, space: ChatDetail, state: DockState): ExtensionView => {
     const found = matching(host, [space], state.query)
@@ -254,11 +241,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         { type: 'search', key: space.id, value: state.query, placeholder: 'Search this space', action: 'search' },
         { type: 'list', label: 'Artifacts', items: found.map((a) => itemOf(a, state, `v${latest(a).n} · ${ago(latest(a).at)}`)), empty },
         { type: 'divider' },
-        {
-          type: 'switch',
-          setting: 'web',
-          hint: WEB_HINT,
-        },
+        webSwitch(space.name),
       ],
     }
   }
@@ -290,7 +273,6 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       type: 'menu',
       label: `More for ${artifact.title}`,
       items: [
-        ...(beside ? [{ label: 'Open beside chat', action: { name: 'beside', value: { space: artifact.spaceId, slug: artifact.slug } } }] : []),
         ...(opensInBrowser(artifact)
           ? [
               {
@@ -355,6 +337,17 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     const tabs: ExtensionView[] =
       tabOptions.length > 1 ? [{ type: 'segmented', label: 'Show', value: tab, action: 'tab', options: tabOptions }] : []
     const actions: ExtensionView[] = [
+      ...(beside
+        ? [
+            {
+              type: 'button',
+              label: 'Open beside chat',
+              variant: 'normal',
+              action: { name: 'beside', value: { space: artifact.spaceId, slug: artifact.slug } },
+              hint: 'Moves it into the panel beside this chat',
+            } as ExtensionView,
+          ]
+        : []),
       { type: 'copy', text: content, label: 'Copy' },
       { type: 'download', text: content, filename: `${artifact.slug}-v${shown.n}.${ext}`, mimeType: MIME[ext] ?? 'text/plain', label: 'Download' },
     ]
@@ -463,16 +456,21 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     }
   }
 
-  // The library: every space's artifacts (or one space's), searched, beside the one open.
+  // The library: one space's artifacts or every space's, searched, beside the one open.
   const libraryView = (host: ExtensionHost, chat: ChatDetail): ExtensionView => {
+    const library = libraryOf(host, chat.id)
     const all = spaces(host)
-    // A space that's gone or archived since: back to all of them.
-    if (library.space && !all.some((s) => s.id === library.space)) delete library.space
+    const own = spaceOf(host, chat.id)
+    if (library.space && !all.some((s) => s.id === library.space)) {
+      if (own && all.some((s) => s.id === own.id)) library.space = own.id
+      else delete library.space
+    }
     const where = library.space ? all.filter((s) => s.id === library.space) : all
     const names = new Map(all.map((s) => [s.id, s.name]))
     const found = matching(host, where, library.query)
+    const searching = library.query.trim() !== ''
     const open = library.open && found.find((a) => isOpen(library, a))
-    const artifact = open ?? (library.query.trim() ? undefined : found[0])
+    const artifact = open ?? (searching ? undefined : found[0])
     if (!open) {
       delete library.version
       library.renaming = false
@@ -489,35 +487,51 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         ...all.map((s) => ({ label: s.name, action: { name: 'space', value: s.id }, checked: library.space === s.id })),
       ],
     }
+    const web = own && library.space === own.id ? [webSwitch(own.name), { type: 'divider' } as ExtensionView] : []
+    const none = found.length === 0 && !searching
     const side: ExtensionView = {
       type: 'stack',
       gap: 'normal',
       children: [
-        { type: 'row', justify: 'between', children: [{ type: 'heading', text: scope, hint: 'Which space’s artifacts show: ⋯ picks' }, filter] },
-        {
-          type: 'search',
-          key: library.space ?? 'all',
-          value: library.query,
-          placeholder: 'Search artifacts',
-          action: 'search',
-          submit: 'go',
-          autofocus: true,
-        },
-        {
-          type: 'list',
-          label: 'Artifacts',
-          items: found.map((a) => itemOf(a, library, [!library.space && names.get(a.spaceId), ago(latest(a).at)].filter(Boolean).join(' · '), false)),
-          empty: library.query.trim() ? 'Nothing matches.' : library.space ? 'No artifacts in this space yet.' : 'No artifacts yet.',
-        },
+        { type: 'row', justify: 'between', children: [{ type: 'heading', text: scope, hint: 'Which spaces’ artifacts show: ⋯ picks' }, filter] },
+        ...web,
+        ...(none
+          ? []
+          : [
+              {
+                type: 'search',
+                key: library.space ?? 'all',
+                value: library.query,
+                placeholder: 'Search artifacts',
+                action: 'search',
+                submit: 'go',
+                autofocus: true,
+              } as ExtensionView,
+              {
+                type: 'list',
+                label: 'Artifacts',
+                items: found.map((a) => itemOf(a, library, [!library.space && names.get(a.spaceId), ago(latest(a).at)].filter(Boolean).join(' · '), false)),
+                empty: 'Nothing matches.',
+              } as ExtensionView,
+            ]),
       ],
     }
-    const main: ExtensionView = artifact
-      ? artifactView(host, artifact, library, { beside: !!spaceOf(host, chat.id) })
+    if (artifact) return { type: 'split', side, main: artifactView(host, artifact, library, { beside: !!own }), open: true }
+    if (!none) return { type: 'split', side, main: { type: 'empty', text: 'Pick an artifact.' }, open: false }
+    const elsewhere = library.space !== undefined && all.some((s) => artifactsIn(host, s.id).length > 0)
+    const main: ExtensionView = library.space
+      ? {
+          type: 'empty',
+          title: 'No artifacts in this space yet',
+          text: 'Ask an agent in this space for a page, app, chart, diagram or document.',
+          ...(elsewhere && { action: { type: 'button', label: 'Show all spaces', action: { name: 'space', value: null } } }),
+        }
       : {
           type: 'empty',
-          text: found.length || library.query.trim() ? 'Pick an artifact.' : 'Ask an agent in a space for a page, app, chart, diagram or document, and it shows here.',
+          title: 'No artifacts yet',
+          text: 'Artifacts are made in spaces: ask an agent in one for a page, app, chart, diagram or document.',
         }
-    return { type: 'split', side, main, open: !!artifact }
+    return { type: 'split', side, main }
   }
 
   // The chat the Fix goes to: the one that made that version, if it's still there; else the space.
@@ -621,7 +635,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         const [space, slug] = String(action.value ?? '').split('/')
         removeArtifact(named(host, { space, slug }))
         // Wherever it's open, it closes.
-        for (const view of [library, ...docks.values()]) {
+        for (const view of [...libraries.values(), ...docks.values()]) {
           if (view.open?.space === space && view.open?.slug === slug) {
             delete view.open
             delete view.version
@@ -641,8 +655,8 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     name: 'Artifacts',
     description:
       'What agents make for you to look at, use or keep: pages and small apps, React components, SVGs, diagrams, ' +
-      'documents and code files. Kept per space with every version, shown beside the chat, all of them in a library ' +
-      '(⌘⇧A), and run in a sandbox, offline.',
+      'documents and code files. Kept per space with every version, shown beside the chat and in a library (⌘⇧A) ' +
+      'that opens on the space you’re in, and run in a sandbox, offline.',
     enabledByDefault: true,
     prompts: [
       { id: PROMPTS.asked, label: 'When to make artifacts (Make artifacts: Only when asked)', text: INSTRUCTIONS.asked, where: 'instructions' },
@@ -747,7 +761,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         title: 'Artifacts',
         icon: 'layers',
         placement: 'dock',
-        // The right sidebar lists them instead (the 'list' tab): an artifact is too much to read there.
+        // Not a sidebar tab: an artifact is too much to read there. The library lists them.
         tab: false,
         // Home keeps no files, so it has no artifacts.
         shown: (chat, { host }) => !!spaceOf(host, chat.id),
@@ -784,27 +798,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         },
       },
       {
-        // This space's artifacts as a tab in the right sidebar, one line each; a row opens the artifact in the library.
-        id: 'list',
-        title: 'Artifacts',
-        icon: 'layers',
-        shown: (chat, { host }) => !!spaceOf(host, chat.id),
-        render(chat, { host }) {
-          const space = spaceOf(host, chat.id)
-          return space ? tabView(host, space) : { type: 'empty', text: 'Artifacts belong to a space' }
-        },
-        onAction(action: ExtensionAction, chat, { host }) {
-          if (action.name !== 'open') throw new Error(`Unknown action "${action.name}"`)
-          const artifact = named(host, action.value)
-          // The library shows it among its space's, whatever it was left searching or filtered to.
-          library.query = ''
-          library.space = artifact.spaceId
-          openIn(library, artifact)
-          host.refresh(chat.id)
-        },
-      },
-      {
-        // Every space's artifacts, in a popup over the chat: from the sidebar's launcher or ⌘⇧A, in any chat.
+        // The chat's space's artifacts, or any space's, in a popup over the chat: from the launcher or ⌘⇧A, in any chat.
         id: 'library',
         title: 'Artifacts',
         icon: 'layers',
@@ -813,6 +807,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         launcher: true,
         render: (chat, { host }) => libraryView(host, chat),
         async onAction(action: ExtensionAction, chat, { host }) {
+          const library = libraryOf(host, chat.id)
           switch (action.name) {
             case 'open':
               openIn(library, named(host, action.value))
@@ -850,7 +845,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     ],
     onChatRemoved(chat: ChatSummary) {
       docks.delete(chat.id)
-      if (library.space === chat.id) delete library.space
+      libraries.delete(chat.id)
     },
   }
 }
