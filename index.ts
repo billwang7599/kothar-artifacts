@@ -62,7 +62,8 @@ type ViewState = {
   renaming: boolean
 }
 type DockState = ViewState & { list: boolean }
-type LibraryState = ViewState & { space?: string }
+// picked: the user chose the open one, so a narrow library shows it rather than the list.
+type LibraryState = ViewState & { space?: string; picked?: boolean }
 
 const keyOf = (artifact: Pick<Artifact, 'spaceId' | 'slug'>) => `${artifact.spaceId}/${artifact.slug}`
 const errorKey = (artifact: Artifact, n: number) => `${keyOf(artifact)}@${n}`
@@ -481,6 +482,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     if (!open) {
       delete library.version
       library.renaming = false
+      library.picked = false
       if (artifact) library.open = { space: artifact.spaceId, slug: artifact.slug }
       else delete library.open
     }
@@ -523,7 +525,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
             ]),
       ],
     }
-    if (artifact) return { type: 'split', side, main: artifactView(host, artifact, library, { beside: !!own }), open: true }
+    if (artifact) return { type: 'split', side, main: artifactView(host, artifact, library, { beside: !!own }), open: library.picked === true }
     if (!none) return { type: 'split', side, main: { type: 'empty', text: 'Pick an artifact.' }, open: false }
     const elsewhere = library.space !== undefined && all.some((s) => artifactsIn(host, s.id).length > 0)
     const main: ExtensionView = library.space
@@ -813,17 +815,25 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         shortcut: 'Mod+Shift+A',
         launcher: true,
         render: (chat, { host }) => libraryView(host, chat),
+        // From its launcher or keys: this space's list, not the artifact open last.
+        onOpen: (chat) => {
+          libraries.delete(chat.id)
+        },
         async onAction(action: ExtensionAction, chat, { host }) {
           const library = libraryOf(host, chat.id)
           switch (action.name) {
             case 'open':
               openIn(library, named(host, action.value))
+              library.picked = true
               return
             case 'go': {
               // Enter in the search: the best match opens.
               const all = spaces(host)
               const first = matching(host, library.space ? all.filter((s) => s.id === library.space) : all, String(action.value ?? ''))[0]
-              if (first) openIn(library, first)
+              if (first) {
+                openIn(library, first)
+                library.picked = true
+              }
               return
             }
             case 'space': {
