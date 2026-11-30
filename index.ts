@@ -94,7 +94,7 @@ export const toolDescription = {
     'diagram they can open), unless your instructions say Artifacts may be made when useful. Otherwise answer in the ' +
     'chat, and put code for a coding task in files. One artifact per thing; change it later with update_artifact (old ' +
     'versions are kept). type: html (a whole page; inline all CSS and JS), react (one component file whose default export is the ' +
-    'app; only react can be imported; Tailwind classes work), svg, mermaid (the diagram source alone), markdown, or ' +
+    'app; it can import react, recharts for charts and lucide-react for icons, nothing else; Tailwind classes work), svg, mermaid (the diagram source alone), markdown, or ' +
     'code (with language). It runs offline in a sandbox: no fetch or other network, and no external scripts, styles, ' +
     'images or fonts (use inline SVG or data: URLs). Returns its name.',
   update:
