@@ -29,6 +29,7 @@ import {
   TYPES,
   updateArtifact,
   type Artifact,
+  type ArtifactType,
   type ArtifactVersion,
 } from './store.ts'
 
@@ -89,6 +90,12 @@ export function ago(at: string, now = Date.now()) {
 
 // Read when a session starts, so they can't follow the Make artifacts setting; they say only when asked, and the
 // instructions for When useful widen that (see INSTRUCTIONS).
+/** The Ask box's example request for kinds where a chart change would read oddly. */
+const PLACEHOLDER: Partial<Record<ArtifactType, string>> = {
+  markdown: 'Shorter, with a summary at the top',
+  csv: 'Add a total row and sort by revenue',
+}
+
 export const toolDescription = {
   create:
     'Shows the user something in Kothar’s Artifacts panel beside the chat: a web page or small app, a React ' +
@@ -96,8 +103,8 @@ export const toolDescription = {
     'diagram they can open), unless your instructions say Artifacts may be made when useful. Otherwise answer in the ' +
     'chat, and put code for a coding task in files. One artifact per thing; change it later with update_artifact (old ' +
     'versions are kept). type: html (a whole page; inline all CSS and JS), react (one component file whose default export is the ' +
-    'app; it can import react, recharts for charts and lucide-react for icons, nothing else; Tailwind classes work), svg, mermaid (the diagram source alone), markdown, or ' +
-    'code (with language). It runs offline in a sandbox: no fetch or other network, and no external scripts, styles, ' +
+    'app; it can import react, recharts for charts and lucide-react for icons, nothing else; Tailwind classes work), svg, mermaid (the diagram source alone), markdown, ' +
+    'csv (a table of data, its first row the headers; tabs work too), or code (with language). It runs offline in a sandbox: no fetch or other network, and no external scripts, styles, ' +
     'images or fonts (use inline SVG or data: URLs). Returns its name.',
   update:
     'Saves a new version of an artifact in this space, by name (or title); the earlier ones stay. For a small change ' +
@@ -464,7 +471,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
             {
               name: 'change',
               label: 'Ask for a change',
-              placeholder: artifact.type === 'markdown' ? 'Shorter, with a summary at the top' : 'Make the chart a bar chart',
+              placeholder: PLACEHOLDER[artifact.type] ?? 'Make the chart a bar chart',
               hint: `Sends your words to ${host.chat(askTo(host, chat, artifact, shown))?.name ?? 'its chat'}, naming this artifact and version`,
             },
           ],
@@ -740,7 +747,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           properties: {
             title: { type: 'string', minLength: 1, maxLength: MAX_TITLE },
             type: { type: 'string', enum: [...TYPES] },
-            content: { type: 'string', minLength: 1, description: 'The whole artifact: a page, a component file, an SVG, diagram source, Markdown or code' },
+            content: { type: 'string', minLength: 1, description: 'The whole artifact: a page, a component file, an SVG, diagram source, Markdown, CSV or code' },
             language: { type: 'string', description: 'For type code: its language, such as python' },
             description: { type: 'string', maxLength: MAX_DESCRIPTION, description: 'One line on what it is' },
           },

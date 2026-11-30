@@ -3,10 +3,10 @@ import { join } from 'node:path'
 import type { ChatDetail, ExtensionHost } from '@kothar/extension-api'
 
 // Artifacts as plain files in their space's chat folder, <garage>/chats/<space id>/artifacts/<slug>/: v1.<ext>,
-// v2.<ext>… (the extension says what the content is: .html, .jsx, .md, .svg, .mmd, or a code file's own) and
+// v2.<ext>… (the extension says what the content is: .html, .jsx, .md, .svg, .mmd, .csv, or a code file's own) and
 // artifact.json (title, type, language, description, versions). Any of them opens outside Kothar.
 
-export const TYPES = ['html', 'react', 'svg', 'mermaid', 'markdown', 'code'] as const
+export const TYPES = ['html', 'react', 'svg', 'mermaid', 'markdown', 'csv', 'code'] as const
 export type ArtifactType = (typeof TYPES)[number]
 
 export const TYPE_LABEL: Record<ArtifactType, string> = {
@@ -15,6 +15,7 @@ export const TYPE_LABEL: Record<ArtifactType, string> = {
   svg: 'SVG',
   mermaid: 'Diagram',
   markdown: 'Document',
+  csv: 'Table',
   code: 'Code',
 }
 
@@ -97,9 +98,9 @@ const CODE_EXTENSIONS: Record<string, string> = {
 export const extensionOf = (artifact: Pick<Artifact, 'type' | 'language'>) =>
   artifact.type === 'code'
     ? (CODE_EXTENSIONS[artifact.language ?? ''] ?? 'txt')
-    : { html: 'html', react: 'jsx', svg: 'svg', mermaid: 'mmd', markdown: 'md' }[artifact.type]
+    : { html: 'html', react: 'jsx', svg: 'svg', mermaid: 'mmd', markdown: 'md', csv: 'csv' }[artifact.type]
 
-export const MIME: Record<string, string> = { html: 'text/html', svg: 'image/svg+xml', md: 'text/markdown', json: 'application/json' }
+export const MIME: Record<string, string> = { html: 'text/html', svg: 'image/svg+xml', md: 'text/markdown', json: 'application/json', csv: 'text/csv' }
 
 export const fileOf = (artifact: Pick<Artifact, 'type' | 'language'>, version: number) => `v${version}.${extensionOf(artifact)}`
 export const pathOf = (artifact: Artifact, version = latest(artifact).n) => join(artifact.dir, fileOf(artifact, version))
