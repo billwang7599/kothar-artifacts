@@ -168,7 +168,9 @@ it('previews each type as it should look, sandboxed and offline', async () => {
   const app = create('App')
   const previewOf = async (args: object) => {
     const made = JSON.parse((await tool(app, 'create_artifact', args)).text) as { name: string }
-    return nodes(await panel(app, { name: 'open', value: { space: app, slug: made.name } })).at(-1)!
+    // The body sits after the header, the tabs row and the lines that come and go, before the ask box.
+    const view = await panel(app, { name: 'open', value: { space: app, slug: made.name } })
+    return view.type === 'stack' ? view.children[3]! : view
   }
   expect(await previewOf({ title: 'Page', type: 'html', content: PAGE })).toMatchObject({ type: 'html', html: PAGE, web: false })
   const react = await previewOf({ title: 'App', type: 'react', content: COMPONENT })
@@ -242,7 +244,7 @@ it('steps through versions, shows the code and what changed, restores one, and r
   expect(nodeOf(view, 'form')!.fields[0]).toMatchObject({ name: 'title', value: 'Mock' })
   view = await panel(app, { name: 'rename', value: { title: 'Final mock' } })
   expect(nodeOf(view, 'heading')!.text).toBe('Final mock')
-  expect(nodeOf(view, 'form')).toBeUndefined()
+  expect(nodes(view).some((n) => n.type === 'form' && n.fields[0]?.name === 'title')).toBe(false)
   // A refused action shows its error, and the panel stays as it was.
   expect(nodeOf(await panel(app, { name: 'rename', value: { title: ' ' } }), 'heading')!.text).toBe('Final mock')
   expect(JSON.stringify(messages)).toContain('An artifact needs a title')

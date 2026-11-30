@@ -60,6 +60,8 @@ type ViewState = {
   tab: Tab
   query: string
   renaming: boolean
+  // The last change asked for from this view: of which artifact, to which chat, while its latest version was latest.
+  asked?: { key: string; to: string; latest: number; count: number }
 }
 type DockState = ViewState & { list: boolean }
 // picked: the user chose the open one, so a narrow library shows it rather than the list.
@@ -257,6 +259,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
   // button before the title, if the view has a list to go back to. beside: offer to open it in the dock beside chat.
   const artifactView = (
     host: ExtensionHost,
+    chat: ChatDetail,
     artifact: Artifact,
     state: ViewState,
     { back, beside }: { back?: ExtensionView; beside?: boolean },
@@ -449,6 +452,30 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       body = previewOf(artifact, content, { web, errors: `error:${keyOf(artifact)}@${shown.n}` })
     }
 
+    const asked = state.asked?.key === keyOf(artifact) && state.asked.latest === newest.n ? state.asked : undefined
+    const ask: ExtensionView = {
+      type: 'stack',
+      gap: 'tight',
+      children: [
+        {
+          type: 'form',
+          key: `ask:${keyOf(artifact)}:${asked?.count ?? 0}`,
+          fields: [
+            {
+              name: 'change',
+              label: 'Ask for a change',
+              placeholder: artifact.type === 'markdown' ? 'Shorter, with a summary at the top' : 'Make the chart a bar chart',
+              hint: `Sends your words to ${host.chat(askTo(host, chat, artifact, shown))?.name ?? 'its chat'}, naming this artifact and version`,
+            },
+          ],
+          submit: { label: 'Ask', action: 'ask' },
+        },
+        ...(asked
+          ? [{ type: 'text', text: `Sent to ${host.chat(asked.to)?.name ?? 'its chat'}. The new version opens here when it's saved.`, small: true, tone: 'muted' } as ExtensionView]
+          : []),
+      ],
+    }
+
     // The lines that come and go sit in stacks of their own, so the preview keeps its place among the children and its
     // page isn't reloaded when one shows.
     return {
@@ -460,6 +487,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         { type: 'row', justify: 'between', children: [{ type: 'row', children: tabs }, { type: 'row', children: actions }] },
         { type: 'stack', gap: 'normal', children: [...rename, ...old, ...problem] },
         body,
+        ask,
       ],
     }
   }
@@ -525,7 +553,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
             ]),
       ],
     }
-    if (artifact) return { type: 'split', side, main: artifactView(host, artifact, library, { beside: !!own }), open: library.picked === true }
+    if (artifact) return { type: 'split', side, main: artifactView(host, chat, artifact, library, { beside: !!own }), open: library.picked === true }
     if (!none) return { type: 'split', side, main: { type: 'empty', text: 'Pick an artifact.' }, open: false }
     const elsewhere = library.space !== undefined && all.some((s) => artifactsIn(host, s.id).length > 0)
     const main: ExtensionView = library.space
@@ -548,6 +576,11 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     const maker = version.chatId === undefined ? undefined : host.chat(version.chatId)
     return maker && !maker.archived ? maker.id : artifact.spaceId
   }
+
+  // Where a change asked for from a view goes: the chat it's open in, if that chat is in the artifact's space; else the
+  // one that made the version shown.
+  const askTo = (host: ExtensionHost, chat: ChatDetail, artifact: Artifact, version: ArtifactVersion) =>
+    spaceOf(host, chat.id)?.id === artifact.spaceId && !chat.archived ? chat.id : fixerOf(host, artifact, version)
 
   const named = (host: ExtensionHost, value: unknown) => {
     const { space, slug } = (value ?? {}) as { space?: unknown; slug?: unknown }
@@ -625,6 +658,17 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
             `\`\`\`\n${error}\n\`\`\`\n\nFix it with update_artifact.`,
         )
         sent.add(key)
+        return true
+      }
+      case 'ask': {
+        const artifact = current()
+        const words = String(((action.value ?? {}) as { change?: unknown }).change ?? '').trim()
+        if (!words) throw Object.assign(new Error('Say what to change'), { field: 'change' })
+        const newest = latest(artifact)
+        const shown = shownOf(artifact, state.version) ?? newest
+        const to = askTo(host, chat, artifact, shown)
+        host.send(to, askMessage(artifact, shown.n, newest.n, words))
+        state.asked = { key: keyOf(artifact), to, latest: newest.n, count: (state.asked?.count ?? 0) + 1 }
         return true
       }
       case 'dismiss': {
@@ -790,7 +834,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           }
           if (state.list || !artifact) return spaceList(host, space, state)
           const back: ExtensionView = { type: 'button', label: '← This space', variant: 'ghost', action: { name: 'list', value: true }, hint: 'Back to this space’s artifacts' }
-          return artifactView(host, artifact, state, { back })
+          return artifactView(host, chat, artifact, state, { back })
         },
         async onAction(action: ExtensionAction, chat, { host }) {
           const state = dockOf(chat.id)
@@ -865,6 +909,12 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       libraries.delete(chat.id)
     },
   }
+}
+
+/** The message a change asked for from an artifact's view sends: the user's words, naming the artifact and version. */
+export function askMessage(artifact: Pick<Artifact, 'title' | 'slug'>, shown: number, newest: number, words: string) {
+  const from = shown === newest ? `v${shown}` : `v${shown}, an earlier version (the latest is v${newest}; read_artifact reads v${shown})`
+  return `Change the artifact “${artifact.title}” (${artifact.slug}, ${from}): ${words}\n\nSave it with update_artifact.`
 }
 
 const listed = (artifact: Artifact) => ({
