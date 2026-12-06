@@ -6,8 +6,11 @@ import type {
   ExtensionHost,
   ExtensionListItem,
   ExtensionView,
+  TurnSummary,
 } from '@kothar/extension-api'
 import { diffLines } from './diff.ts'
+import { filesIn, hideFile, noteTurnFiles, type FileArtifact } from './files.ts'
+import { byCount, byDate, byName, orderOf, saveOrder, sortRows, sortView, type Order } from './list-sort.ts'
 import { opensInBrowser, previewOf, sourceLanguage } from './preview.ts'
 import {
   addVersion,
@@ -39,6 +42,8 @@ import {
 // chat, which opens by itself when an agent makes or changes one, and as a card in the transcript. The library, a popup
 // (⌘⇧A, or the Artifacts launcher), opens on the chat's space and lists any space's. Pages draw in Kothar's sandboxed
 // frame: scripts run, but nothing reaches Kothar, its token or the network. Everything is local: no links to share.
+// The same lists also hold the PDFs a space's agents made in its folders (files.ts): referenced where they are, never
+// copied, and shown in the window's PDF viewer.
 
 export { applyEdits, MAX_CONTENT_BYTES, slugOf } from './store.ts'
 export { diffLines } from './diff.ts'
@@ -68,9 +73,17 @@ type DockState = ViewState & { list: boolean }
 // picked: the user chose the open one, so a narrow library shows it rather than the list.
 type LibraryState = ViewState & { space?: string; picked?: boolean }
 
-const keyOf = (artifact: Pick<Artifact, 'spaceId' | 'slug'>) => `${artifact.spaceId}/${artifact.slug}`
+// What the lists hold: artifacts, and files the space made (a PDF), which have one version, the file as it is now.
+type Entry = Artifact | FileArtifact
+const isFile = (entry: Entry): entry is FileArtifact => 'file' in entry
+const changedAt = (entry: Entry) => (isFile(entry) ? entry.changedAt : latest(entry).at)
+/** A space's artifacts and the files it made, the latest changed first. */
+const entriesIn = (host: ExtensionHost, spaceId: string): Entry[] =>
+  [...artifactsIn(host, spaceId), ...filesIn(host, spaceId)].sort((a, b) => changedAt(b).localeCompare(changedAt(a)) || a.title.localeCompare(b.title))
+
+const keyOf = (artifact: Pick<Entry, 'spaceId' | 'slug'>) => `${artifact.spaceId}/${artifact.slug}`
 const errorKey = (artifact: Artifact, n: number) => `${keyOf(artifact)}@${n}`
-const isOpen = (state: ViewState, artifact: Artifact) => state.open !== undefined && keyOf(artifact) === `${state.open.space}/${state.open.slug}`
+const isOpen = (state: ViewState, artifact: Entry) => state.open !== undefined && keyOf(artifact) === `${state.open.space}/${state.open.slug}`
 
 /** How long ago, briefly: just now, 5m, 3h, 2d, or the date. */
 /** An error's first line, as one plain sentence: the stack under it goes in Details. */
@@ -79,13 +92,29 @@ export function plainError(error: string) {
   return first.replace(/^Uncaught\s+/, '')
 }
 
-export function ago(at: string, now = Date.now()) {
-  const seconds = Math.max(0, (now - Date.parse(at)) / 1000)
-  if (seconds < 60) return 'just now'
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
-  if (seconds < 86_400) return `${Math.floor(seconds / 3600)}h ago`
-  if (seconds < 7 * 86_400) return `${Math.floor(seconds / 86_400)}d ago`
-  return new Date(at).toLocaleDateString()
+/**
+ * A time as the Artifacts lists show it, the same as Notes' lists (notes/store.ts shortTime): just now, 5m, 3h,
+ * yesterday, a weekday this week, then the date, with the year only when it isn't this year. Copied rather than
+ * imported, since each extension loads on its own and either can be off.
+ */
+export function ago(at: string, now = Date.now()): string {
+  const minutes = Math.floor((now - Date.parse(at)) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h`
+  const day = new Date(at)
+  const days = Math.floor(hours / 24)
+  if (days < 2) return 'yesterday'
+  if (days < 7) return day.toLocaleDateString(undefined, { weekday: 'short' })
+  const thisYear = day.getFullYear() === new Date(now).getFullYear()
+  return day.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(!thisYear && { year: 'numeric' }) })
+}
+
+/** The same time in a sentence, as Notes says "Edited 3h ago": counts get "ago", words and dates don't. */
+export const agoPhrase = (at: string, now = Date.now()) => {
+  const short = ago(at, now)
+  return /^\d/.test(short) ? `${short} ago` : short
 }
 
 // Read when a session starts, so they can't follow the Make artifacts setting; they say only when asked, and the
@@ -158,7 +187,7 @@ const webSwitch = (space: string): ExtensionView => ({
   type: 'stack',
   gap: 'tight',
   children: [
-    { type: 'switch', setting: 'web', hint: WEB_HINT },
+    { type: 'switch', setting: 'web', hint: 'Scripts, styles and images from https sites' },
     { type: 'text', text: `Lets ${space}’s artifacts load scripts, styles, fonts and images from https sites, which see each request.`, small: true, tone: 'muted' },
   ],
 })
@@ -214,26 +243,28 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       },
     })
 
-  const badgeOf = (artifact: Artifact) => (artifact.type === 'code' && artifact.language ? artifact.language : TYPE_LABEL[artifact.type])
+  const badgeOf = (artifact: Entry) =>
+    isFile(artifact) ? artifact.kind : artifact.type === 'code' && artifact.language ? artifact.language : TYPE_LABEL[artifact.type]
+  const searchText = (a: Entry) => (isFile(a) ? `${a.title} ${a.kind} ${a.path}` : `${a.title} ${a.description} ${a.type} ${a.language ?? ''}`)
 
-  // Artifacts in these spaces matching the search, the latest changed first.
+  // Artifacts and files in these spaces matching the search, the latest changed first.
   const matching = (host: ExtensionHost, where: { id: string }[], query: string) => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean)
     return where
-      .flatMap((s) => artifactsIn(host, s.id))
-      .filter((a) => words.every((w) => `${a.title} ${a.description} ${a.type} ${a.language ?? ''}`.toLowerCase().includes(w)))
-      .sort((a, b) => latest(b).at.localeCompare(latest(a).at))
+      .flatMap((s) => entriesIn(host, s.id))
+      .filter((a) => words.every((w) => searchText(a).toLowerCase().includes(w)))
+      .sort((a, b) => changedAt(b).localeCompare(changedAt(a)))
   }
 
   // badge: its type, where the list has room for it (the library's narrow column hasn't; the open one's header says).
-  const itemOf = (artifact: Artifact, state: ViewState, detail: string, badge = true): ExtensionListItem => ({
+  // A file's row says it's a PDF in its detail when there's no badge, since it has no versions to count.
+  const itemOf = (artifact: Entry, state: ViewState, detail: string, badge = true): ExtensionListItem => ({
     key: keyOf(artifact),
     label: artifact.title,
-    detail,
+    detail: isFile(artifact) && !badge ? [artifact.kind, detail].filter(Boolean).join(' · ') : detail,
     ...(badge && { badges: [{ text: badgeOf(artifact), tone: 'muted' as const }] }),
     selected: isOpen(state, artifact),
     action: { name: 'open', value: { space: artifact.spaceId, slug: artifact.slug } },
-    ...(artifact.description && { hint: artifact.description }),
   })
 
   // The dock's list: this space's artifacts, searched. Every space's are in the library.
@@ -241,28 +272,33 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     const found = matching(host, [space], state.query)
     const empty = state.query.trim()
       ? 'Nothing matches.'
-      : 'No artifacts in this space yet. Ask an agent for a page, app, chart, diagram or document, and it opens here.'
+      : 'No artifacts in this space yet. Ask an agent for a page, app, chart, diagram or document, and it opens here. PDFs its agents make show here too.'
     return {
       type: 'stack',
       gap: 'normal',
       children: [
+        // The same path as the library's: All opens every space's artifacts in the library popup.
         {
           type: 'row',
           justify: 'between',
           children: [
-            { type: 'heading', text: 'This space', hint: 'Every space’s artifacts are in the Artifacts library, in the sidebar' },
-            ...(state.open ? [{ type: 'button', label: '← Back', variant: 'ghost', action: { name: 'list', value: false }, hint: 'Back to the open artifact' } as ExtensionView] : []),
+            {
+              type: 'breadcrumb',
+              label: 'Artifact folders',
+              items: [{ label: 'All', action: { name: 'all-spaces' }, hint: 'Every space’s artifacts, as folders (⌘⇧A)' }, { label: space.name }],
+            },
+            ...(state.open ? [{ type: 'button', label: '← Back', variant: 'ghost', action: { name: 'list', value: false }, } as ExtensionView] : []),
           ],
         },
         { type: 'search', key: space.id, value: state.query, placeholder: 'Search this space', action: 'search' },
-        { type: 'list', label: 'Artifacts', items: found.map((a) => itemOf(a, state, `v${latest(a).n} · ${ago(latest(a).at)}`)), empty },
+        { type: 'list', label: 'Artifacts', items: found.map((a) => itemOf(a, state, isFile(a) ? ago(a.changedAt) : `v${latest(a).n} · ${ago(latest(a).at)}`)), empty },
         { type: 'divider' },
         webSwitch(space.name),
       ],
     }
   }
 
-  // One artifact: its title and version, the tabs and a ⋯ menu, then the preview, its source or what changed. back: the
+  // One artifact: its title and version, the tabs and its Actions, then the preview, its source or what changed. back: the
   // button before the title, if the view has a list to go back to. beside: offer to open it in the dock beside chat.
   const artifactView = (
     host: ExtensionHost,
@@ -283,19 +319,19 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     const errorAt = errorKey(artifact, shown.n)
     const error = errors.get(errorAt)
     const versionHint = (v: ArtifactVersion) =>
-      [v.restored !== undefined ? `Restored from v${v.restored}` : v.change, new Date(v.at).toLocaleString()].filter(Boolean).join(' · ')
+      [v.restored !== undefined ? `Restored from v${v.restored}` : v.change, agoPhrase(v.at)].filter(Boolean).join(' · ')
 
-    // The rarer actions, out of sight until asked for.
+    // The rarer actions, in its Actions list (⌘K) until asked for.
     const more: ExtensionView = {
-      type: 'menu',
-      label: `More for ${artifact.title}`,
+      type: 'actions',
+      label: `Actions for ${artifact.title}`,
       items: [
         ...(opensInBrowser(artifact)
           ? [
               {
                 label: 'Open in browser',
                 action: { name: 'browser' },
-                hint: 'Opens this version’s file in your browser, outside Kothar’s sandbox: there it can reach the web',
+                hint: 'There it can reach the web',
               },
             ]
           : []),
@@ -315,34 +351,39 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       ],
     }
 
-    const header: ExtensionView = {
-      type: 'row',
-      justify: 'between',
-      children: [
-        {
-          type: 'row',
-          children: [
-            ...(back ? [back] : []),
-            { type: 'heading', text: artifact.title, ...(artifact.description && { hint: artifact.description }) },
-            { type: 'badge', text: badgeOf(artifact), tone: 'muted' },
-          ],
-        },
-        {
-          type: 'row',
-          children: [
-            { type: 'button', label: '‹', variant: 'ghost', disabled: index === 0, action: { name: 'version', value: shown.n - 1 }, hint: 'Earlier version' },
-            { type: 'text', text: `v${shown.n} of ${newest.n}`, mono: true, small: true, tone: 'muted', hint: versionHint(shown) },
+    // The title, whole (it wraps, never cut), and the pager only when there's more than one version. Its kind isn't
+    // repeated here: the list's row says it (DESIGN.md, worked example).
+    const pager: ExtensionView[] =
+      artifact.versions.length > 1
+        ? [
             {
-              type: 'button',
-              label: '›',
-              variant: 'ghost',
-              disabled: shown === newest,
-              action: { name: 'version', value: artifact.versions[index + 1]?.n ?? newest.n },
-              hint: 'Later version',
+              type: 'row',
+              children: [
+                { type: 'button', label: '‹', variant: 'ghost', disabled: index === 0, action: { name: 'version', value: shown.n - 1 }, hint: 'Earlier version' },
+                { type: 'text', text: `v${shown.n} of ${newest.n}`, small: true, tone: 'muted', hint: versionHint(shown) },
+                {
+                  type: 'button',
+                  label: '›',
+                  variant: 'ghost',
+                  disabled: shown === newest,
+                  action: { name: 'version', value: artifact.versions[index + 1]?.n ?? newest.n },
+                  hint: 'Later version',
+                },
+              ],
             },
-            more,
-          ],
+          ]
+        : []
+    const header: ExtensionView = {
+      type: 'stack',
+      gap: 'tight',
+      children: [
+        ...(back ? [{ type: 'row', children: [back] } as ExtensionView] : []),
+        {
+          type: 'row',
+          justify: 'between',
+          children: [{ type: 'heading', text: artifact.title }, ...pager],
         },
+        ...(artifact.description ? [{ type: 'text', text: artifact.description, small: true, tone: 'muted' } as ExtensionView] : []),
       ],
     }
 
@@ -367,6 +408,8 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         : []),
       { type: 'copy', text: content, label: 'Copy' },
       { type: 'download', text: content, filename: `${artifact.slug}-v${shown.n}.${ext}`, mimeType: MIME[ext] ?? 'text/plain', label: 'Download' },
+      // Rename, Delete and the rest, behind Actions, last in the one row of actions rather than on a row of their own.
+      more,
     ]
 
     const rename: ExtensionView[] = state.renaming
@@ -428,7 +471,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
                           label: 'Fix',
                           variant: 'primary',
                           action: { name: 'fix', value: shown.n },
-                          hint: 'Sends the error to the agent that made this version, to fix it',
+                          hint: 'Sends the error to its agent',
                         } as ExtensionView,
                       ]),
                   { type: 'button', label: 'Dismiss', variant: 'ghost', action: { name: 'dismiss', value: shown.n } },
@@ -472,7 +515,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
               name: 'change',
               label: 'Ask for a change',
               placeholder: PLACEHOLDER[artifact.type] ?? 'Make the chart a bar chart',
-              hint: `Sends your words to ${host.chat(askTo(host, chat, artifact, shown))?.name ?? 'its chat'}, naming this artifact and version`,
+              hint: `Goes to ${host.chat(askTo(host, chat, artifact, shown))?.name ?? 'its chat'}`,
             },
           ],
           submit: { label: 'Ask', action: 'ask' },
@@ -499,7 +542,76 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     }
   }
 
-  // The library: one space's artifacts or every space's, searched, beside the one open.
+  // A file the space made (a PDF): its name and kind, where it is, who made it, and the file itself in the window's
+  // viewer. It has one version, the file as it is now; Remove takes it off the list and leaves the file alone.
+  const fileView = (host: ExtensionHost, file: FileArtifact, { back, beside }: { back?: ExtensionView; beside?: boolean }): ExtensionView => {
+    const maker = file.chatId ? host.chat(file.chatId)?.name : undefined
+    const more: ExtensionView = {
+      type: 'actions',
+      label: `Actions for ${file.title}`,
+      items: [
+        {
+          label: 'Remove from Artifacts',
+          action: { name: 'delete', value: keyOf(file) },
+          danger: true,
+          confirm: { text: `Remove “${file.title}” from Artifacts?`, body: 'The file stays where it is.', ok: 'Remove', danger: true },
+        },
+      ],
+    }
+    return {
+      type: 'stack',
+      gap: 'normal',
+      children: [
+        {
+          type: 'row',
+          justify: 'between',
+          children: [
+            { type: 'row', children: [...(back ? [back] : []), { type: 'heading', text: file.title }, { type: 'badge', text: file.kind, tone: 'muted' }] },
+            { type: 'row', children: [{ type: 'text', text: [maker && `By ${maker}`, agoPhrase(file.changedAt)].filter(Boolean).join(' · '), small: true, tone: 'muted' }, more] },
+          ],
+        },
+        {
+          type: 'row',
+          justify: 'between',
+          children: [
+            { type: 'text', text: file.path, mono: true, small: true, tone: 'muted', copy: true, reveal: true },
+            {
+              type: 'row',
+              children: [
+                ...(beside
+                  ? [
+                      {
+                        type: 'button',
+                        label: 'Open beside chat',
+                        variant: 'normal',
+                        action: { name: 'beside', value: { space: file.spaceId, slug: file.slug } },
+                        hint: 'Moves it into the panel beside this chat',
+                      } as ExtensionView,
+                    ]
+                  : []),
+                { type: 'button', label: 'Open', variant: 'ghost', action: { name: 'browser' }, hint: 'In your default app' },
+              ],
+            },
+          ],
+        },
+        { type: 'file', chat: file.spaceId, path: file.path, label: file.title },
+      ],
+    }
+  }
+
+  // An entry's view: an artifact's, or a file's.
+  const entryView = (host: ExtensionHost, chat: ChatDetail, entry: Entry, state: ViewState, where: { back?: ExtensionView; beside?: boolean }) =>
+    isFile(entry) ? fileView(host, entry, where) : artifactView(host, chat, entry, state, where)
+
+  // The orders the library's side list can be in: the folders at All, and a folder's artifacts (or a search's). Today's
+  // is the default.
+  const FOLDER_SORTS = [byDate('activity', 'Last activity'), byName(), byCount('count', 'Artifacts'), byDate('created', 'Created')]
+  const ARTIFACT_SORTS = [byDate('changed', 'Last changed'), byName(), byDate('created', 'Created')]
+  const folderOrder = (host: ExtensionHost): Order => orderOf(host, 'folders', FOLDER_SORTS, { by: 'activity', direction: 'desc' })
+  const artifactOrder = (host: ExtensionHost): Order => orderOf(host, 'artifacts', ARTIFACT_SORTS, { by: 'changed', direction: 'desc' })
+
+  // The library: one space's artifacts (the chat's own, at first), or All: every space as a folder, and a search there
+  // looks in every space. Beside them, the one open.
   const libraryView = (host: ExtensionHost, chat: ChatDetail): ExtensionView => {
     const library = libraryOf(host, chat.id)
     const all = spaces(host)
@@ -510,7 +622,11 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     }
     const where = library.space ? all.filter((s) => s.id === library.space) : all
     const names = new Map(all.map((s) => [s.id, s.name]))
-    const found = matching(host, where, library.query)
+    const found = sortRows(matching(host, where, library.query), artifactOrder(host), {
+      changed: (a) => changedAt(a),
+      name: (a) => a.title,
+      created: (a) => a.createdAt,
+    })
     const searching = library.query.trim() !== ''
     const open = library.open && found.find((a) => isOpen(library, a))
     const artifact = open ?? (searching ? undefined : found[0])
@@ -521,54 +637,77 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       if (artifact) library.open = { space: artifact.spaceId, slug: artifact.slug }
       else delete library.open
     }
-    const scope = library.space ? (names.get(library.space) ?? 'This space') : 'All artifacts'
-    const filter: ExtensionView = {
-      type: 'menu',
-      label: 'Show artifacts from',
-      items: [
-        { label: 'All spaces', action: { name: 'space', value: null }, checked: !library.space },
-        ...(all.length ? [{ type: 'divider' as const }] : []),
-        ...all.map((s) => ({ label: s.name, action: { name: 'space', value: s.id }, checked: library.space === s.id })),
-      ],
+    const up: ExtensionAction = { name: 'space', value: null }
+    const crumbs: ExtensionView = {
+      type: 'breadcrumb',
+      label: 'Artifact folders',
+      items: library.space ? [{ label: 'All', action: up, hint: 'Every space’s artifacts' }, { label: names.get(library.space) ?? 'This space' }] : [{ label: 'All' }],
+      ...(library.space && { up }),
     }
-    const web = own && library.space === own.id ? [webSwitch(own.name), { type: 'divider' } as ExtensionView] : []
+    // All, with nothing searched: each space as a folder, this one first whatever the order, by default the one changed
+    // last next.
+    const folders = (): ExtensionListItem[] =>
+      sortRows(
+        all.map((s) => {
+          const own = entriesIn(host, s.id)
+          return { s, count: own.length, at: own.reduce((last, a) => (changedAt(a) > last ? changedAt(a) : last), '') }
+        }),
+        folderOrder(host),
+        { activity: (f) => f.at, name: (f) => f.s.name, count: (f) => f.count, created: (f) => host.chat(f.s.id)?.createdAt },
+        (f) => f.s.id === own?.id,
+      ).map(({ s, count, at }) => ({
+        key: s.id,
+        label: s.name,
+        detail: [`${count} ${count === 1 ? 'artifact' : 'artifacts'}`, at && ago(at)].filter(Boolean).join(' · '),
+        ...(s.id === own?.id && { badges: [{ text: 'This space', tone: 'muted' as const }] }),
+        action: { name: 'space', value: s.id },
+      }))
+    const web = own && library.space === own.id ? [{ type: 'divider' } as ExtensionView, webSwitch(own.name)] : []
     const none = found.length === 0 && !searching
+    const atTop = !library.space && !searching
     const side: ExtensionView = {
       type: 'stack',
       gap: 'normal',
+      // The library's side list, as every library popup's: path, search, list; the space's internet switch last.
       children: [
-        { type: 'row', justify: 'between', children: [{ type: 'heading', text: scope, hint: 'Which spaces’ artifacts show: ⋯ picks' }, filter] },
+        crumbs,
+        ...[
+              {
+                type: 'row',
+                children: [
+                  {
+                    type: 'search',
+                    key: library.space ?? 'all',
+                    value: library.query,
+                    placeholder: library.space ? `Search ${names.get(library.space) ?? 'this space'}` : 'Search all artifacts',
+                    action: 'search',
+                    submit: 'go',
+                    autofocus: true,
+                  },
+                  atTop ? sortView(FOLDER_SORTS, folderOrder(host), 'sort-folders') : sortView(ARTIFACT_SORTS, artifactOrder(host), 'sort-artifacts'),
+                ],
+              } as ExtensionView,
+              atTop
+                ? ({ type: 'list', label: 'Spaces', items: none ? [] : folders() } as ExtensionView)
+                : ({
+                    type: 'list',
+                    label: 'Artifacts',
+                    items: found.map((a) => itemOf(a, library, [!library.space && names.get(a.spaceId), ago(changedAt(a))].filter(Boolean).join(' · '), false)),
+                    ...(!none && { empty: 'Nothing matches.' }),
+                  } as ExtensionView),
+            ],
         ...web,
-        ...(none
-          ? []
-          : [
-              {
-                type: 'search',
-                key: library.space ?? 'all',
-                value: library.query,
-                placeholder: 'Search artifacts',
-                action: 'search',
-                submit: 'go',
-                autofocus: true,
-              } as ExtensionView,
-              {
-                type: 'list',
-                label: 'Artifacts',
-                items: found.map((a) => itemOf(a, library, [!library.space && names.get(a.spaceId), ago(latest(a).at)].filter(Boolean).join(' · '), false)),
-                empty: 'Nothing matches.',
-              } as ExtensionView,
-            ]),
       ],
     }
-    if (artifact) return { type: 'split', side, main: artifactView(host, chat, artifact, library, { beside: !!own }), open: library.picked === true }
+    if (artifact) return { type: 'split', side, main: entryView(host, chat, artifact, library, { beside: !!own }), open: library.picked === true }
     if (!none) return { type: 'split', side, main: { type: 'empty', text: 'Pick an artifact.' }, open: false }
-    const elsewhere = library.space !== undefined && all.some((s) => artifactsIn(host, s.id).length > 0)
+    const elsewhere = library.space !== undefined && all.some((s) => entriesIn(host, s.id).length > 0)
     const main: ExtensionView = library.space
       ? {
           type: 'empty',
           title: 'No artifacts in this space yet',
           text: 'Ask an agent in this space for a page, app, chart, diagram or document.',
-          ...(elsewhere && { action: { type: 'button', label: 'Show all spaces', action: { name: 'space', value: null } } }),
+          ...(elsewhere && { action: { type: 'button', label: 'Show all spaces', action: up } }),
         }
       : {
           type: 'empty',
@@ -593,20 +732,26 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     const { space, slug } = (value ?? {}) as { space?: unknown; slug?: unknown }
     if (typeof space !== 'string' || typeof slug !== 'string') throw new Error('That artifact is gone')
     if (!host.chat(space)) throw new Error('That artifact’s space is gone')
-    const found = artifactsIn(host, space).find((a) => a.slug === slug)
+    const found = entriesIn(host, space).find((a) => a.slug === slug)
     if (!found) throw new Error('That artifact is gone')
     return found
   }
+  // An artifact, not a file: what versions, edits and asks work on.
+  const madeArtifact = (entry: Entry) => {
+    if (isFile(entry)) throw new Error(`${entry.title} is a file; it has no versions`)
+    return entry
+  }
 
-  const openIn = (state: ViewState, artifact: Artifact, version?: unknown) => {
+  const openIn = (state: ViewState, artifact: Entry, version?: unknown) => {
     Object.assign(state, { open: { space: artifact.spaceId, slug: artifact.slug }, renaming: false, tab: 'preview' })
-    if (typeof version === 'number' && version !== latest(artifact).n && artifact.versions.some((v) => v.n === version)) state.version = version
+    if (!isFile(artifact) && typeof version === 'number' && version !== latest(artifact).n && artifact.versions.some((v) => v.n === version)) state.version = version
     else delete state.version
   }
 
   // What an artifact's view does, in the dock or the library. True when the action was one of these.
   const act = async (host: ExtensionHost, chat: ChatDetail, state: ViewState, action: ExtensionAction): Promise<boolean> => {
-    const current = () => named(host, state.open)
+    const entry = () => named(host, state.open)
+    const current = () => madeArtifact(entry())
     const shownOf = (artifact: Artifact, n: unknown) => artifact.versions.find((v) => v.n === Number(n))
     if (action.name.startsWith('error:')) {
       // From a page's frame: error:<space>/<slug>@<version>.
@@ -616,6 +761,12 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     switch (action.name) {
       case 'search':
         state.query = String(action.value ?? '').slice(0, 200)
+        return true
+      case 'sort-folders':
+        saveOrder(host, 'folders', FOLDER_SORTS, action.value)
+        return true
+      case 'sort-artifacts':
+        saveOrder(host, 'artifacts', ARTIFACT_SORTS, action.value)
         return true
       case 'tab':
         state.tab = action.value === 'code' || action.value === 'changes' ? action.value : 'preview'
@@ -684,16 +835,20 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         return true
       }
       case 'browser': {
-        const artifact = current()
-        const n = shownOf(artifact, state.version)?.n ?? latest(artifact).n
-        const [command, args] = openerFor(platform, pathOf(artifact, n))
+        // An artifact's version in the browser, or a file in the default app for its kind.
+        const open = entry()
+        const path = isFile(open) ? open.path : pathOf(open, shownOf(open, state.version)?.n ?? latest(open).n)
+        const [command, args] = openerFor(platform, path)
         const { code, stderr } = await host.run(command, args, { timeoutMs: 10_000 })
-        if (code !== 0) throw new Error(`Couldn’t open it in a browser${stderr.trim() ? `: ${stderr.trim()}` : ''}`)
+        if (code !== 0) throw new Error(`Couldn’t open it${isFile(open) ? '' : ' in a browser'}${stderr.trim() ? `: ${stderr.trim()}` : ''}`)
         return true
       }
       case 'delete': {
         const [space, slug] = String(action.value ?? '').split('/')
-        removeArtifact(named(host, { space, slug }))
+        const gone = named(host, { space, slug })
+        // A file leaves the list and stays on disk; an artifact goes with its files.
+        if (isFile(gone)) hideFile(host, gone)
+        else removeArtifact(gone)
         // Wherever it's open, it closes.
         for (const view of [...libraries.values(), ...docks.values()]) {
           if (view.open?.space === space && view.open?.slug === slug) {
@@ -831,8 +986,8 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           const state = dockOf(chat.id)
           // The one open (one from another space, opened beside the chat from the library, stays), else this space's
           // newest; one deleted elsewhere falls back the same way.
-          const open = state.open && host.chat(state.open.space) ? artifactsIn(host, state.open.space).find((a) => a.slug === state.open!.slug) : undefined
-          const artifact = open ?? artifactsIn(host, space.id)[0]
+          const open = state.open && host.chat(state.open.space) ? entriesIn(host, state.open.space).find((a) => a.slug === state.open!.slug) : undefined
+          const artifact = open ?? entriesIn(host, space.id)[0]
           if (!open) {
             delete state.version
             state.renaming = false
@@ -840,8 +995,8 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
             else delete state.open
           }
           if (state.list || !artifact) return spaceList(host, space, state)
-          const back: ExtensionView = { type: 'button', label: '← This space', variant: 'ghost', action: { name: 'list', value: true }, hint: 'Back to this space’s artifacts' }
-          return artifactView(host, chat, artifact, state, { back })
+          const back: ExtensionView = { type: 'button', label: '← This space', variant: 'ghost', action: { name: 'list', value: true } }
+          return entryView(host, chat, artifact, state, { back })
         },
         async onAction(action: ExtensionAction, chat, { host }) {
           const state = dockOf(chat.id)
@@ -852,6 +1007,12 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           }
           if (action.name === 'list') {
             state.list = action.value === true
+            return
+          }
+          // The library opens at All, every space as a folder.
+          if (action.name === 'all-spaces') {
+            libraries.set(chat.id, fresh())
+            host.showPanel(chat.id, 'library')
             return
           }
           if (!(await act(host, chat, state, action))) throw new Error(`Unknown action "${action.name}"`)
@@ -891,6 +1052,8 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
               const id = typeof action.value === 'string' && spaces(host).some((s) => s.id === action.value) ? action.value : undefined
               if (id) library.space = id
               else delete library.space
+              // Each place starts with its search empty.
+              library.query = ''
               return
             }
             case 'beside': {
@@ -911,6 +1074,10 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         },
       },
     ],
+    // PDFs the turn's chat made in its space (files.ts); the lists draw again when one is added.
+    async onTurnCompleted(turn: TurnSummary, { host }) {
+      if (await noteTurnFiles(host, turn)) host.refresh()
+    },
     onChatRemoved(chat: ChatSummary) {
       docks.delete(chat.id)
       libraries.delete(chat.id)

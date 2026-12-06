@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { ExtensionView } from '@kothar/extension-api'
 import type { ClientMessage } from '@kothar/core/shared'
-import { listed, nodeOf, start, texts, until } from './test-core.ts'
+import { listed, nodeOf, start, until } from './test-core.ts'
 
 const split = (view: ExtensionView) => {
   if (view.type !== 'split') throw new Error(`Not a split: ${view.type}`)
@@ -20,6 +20,7 @@ it('opens the library from its launcher or keys on this space’s list, not the 
   expect(split(view).open).toBe(false)
   // Every space, then an older artifact picked: a narrow library shows it.
   await t.library(app, { name: 'space', value: null })
+  view = await t.library(app, { name: 'search', value: 'chart' })
   view = await t.library(app, nodeOf(view, 'list')!.items.find((i) => i.label === 'Sales chart')!.action)
   expect(split(view).open).toBe(true)
   // Reopened by a row's popup or a redraw: as it was.
@@ -34,5 +35,5 @@ it('opens the library from its launcher or keys on this space’s list, not the 
   view = shown?.type === 'extension.panel' ? shown.view! : view
   expect(split(view).open).toBe(false)
   expect(listed(view)).toEqual(['Plan', 'Sales chart'])
-  expect(texts(view)).toContain('App')
+  expect(nodeOf(view, 'breadcrumb')!.items.at(-1)!.label).toBe('App')
 })

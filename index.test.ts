@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { ago, applyEdits, createArtifactsExtension, diffLines, INSTRUCTIONS, MAX_CONTENT_BYTES, openerFor, slugOf, toolDescription } from './index.ts'
+import { ago, agoPhrase, applyEdits, createArtifactsExtension, diffLines, INSTRUCTIONS, MAX_CONTENT_BYTES, openerFor, slugOf, toolDescription } from './index.ts'
 import { button, buttons, listed, menuLabels, nodeOf, nodes, start, texts, until } from './test-core.ts'
 
 const PAGE = '<!doctype html><title>Chart</title><svg><rect width="4" height="4"/></svg>'
@@ -61,7 +61,7 @@ it('makes, updates, lists and reads artifacts of every type as plain files in th
   expect((await tool(app, 'read_artifact', { artifact: 'counter', version: 9 })).isError).toBe(true)
 
   // A worker shares its space's artifacts.
-  const spawned = await tool(app, 'spawn_worker', { task: 'Look' })
+  const spawned = await tool(app, 'spawn_subagent', { task: 'Look' })
   await until(() => sessions.at(-1)!.prompt === 'Look')
   const worker = JSON.parse(spawned.text).chatId as string
   expect((await tool(worker, 'update_artifact', { artifact: 'plan', content: '# Plan v2' })).isError).toBe(false)
@@ -191,6 +191,32 @@ it('previews each type as it should look, sandboxed and offline', async () => {
   expect(await previewOf({ title: 'Logo', type: 'svg', content: '<svg/>' })).toMatchObject({ type: 'html' })
 })
 
+it('an artifact\'s header says each thing once: its whole title, no kind pill, a pager only with versions, ⋯ among the actions', async () => {
+  const { create, tool, panel } = await start()
+  const app = create('App')
+  const title = 'Design philosophy for Kothar, a macOS desktop app for driving coding agents'
+  await tool(app, 'create_artifact', { title, type: 'markdown', content: '# Report\n\nText.' })
+
+  let view = await panel(app)
+  // The title whole, as a heading (it wraps; nothing cuts it).
+  expect(nodes(view).filter((n) => n.type === 'heading').map((n) => n.type === 'heading' && n.text)).toEqual([title])
+  // The list's row already says it's a document.
+  expect(nodes(view).some((n) => n.type === 'badge')).toBe(false)
+  // One version: no pager, nothing in mono.
+  expect(button(view, '‹')).toBeUndefined()
+  expect(texts(view).some((t) => /^v\d+ of \d+$/.test(t))).toBe(false)
+  // Actions sits in the row with Copy and Download, after them.
+  const row = nodes(view).find((n) => n.type === 'row' && n.children.some((c) => c.type === 'download'))
+  expect(row?.type === 'row' && row.children.map((c) => c.type)).toEqual(['copy', 'download', 'actions'])
+
+  await tool(app, 'update_artifact', { artifact: title, content: '# Report\n\nMore.' })
+  view = await panel(app)
+  const pager = nodes(view).find((n) => n.type === 'text' && n.text === 'v2 of 2')
+  expect(pager).toMatchObject({ small: true, tone: 'muted' })
+  expect(pager && 'mono' in pager && pager.mono).toBeFalsy()
+  expect(button(view, '‹')!.disabled).toBe(false)
+})
+
 it('steps through versions, shows the code and what changed, restores one, and renames and deletes', async () => {
   const { garage, create, tool, panel, handle, messages } = await start()
   const app = create('App')
@@ -236,7 +262,7 @@ it('steps through versions, shows the code and what changed, restores one, and r
   handle({ type: 'extension.space.set', chatId: app, extension: 'artifacts', key: 'web', value: true })
   const web = nodeOf(await panel(app, { name: 'list', value: true }), 'switch')!
   expect(web).toMatchObject({ setting: 'web', label: 'Load files from the internet', value: true })
-  expect(web.hint).toContain('can’t fetch data')
+  expect(web.hint).toContain('https')
   await panel(app, { name: 'list', value: false })
   expect(nodeOf(await panel(app), 'html')!.web).toBe(true)
 
@@ -265,22 +291,25 @@ it('lists and searches only this space’s artifacts beside the chat, a worker�
   let view = await panel(app, { name: 'list', value: true })
   expect(listed(view)).toEqual(['Notes', 'Sales chart'])
   expect(buttons(view).map((b) => b.label)).toEqual(['← Back'])
+  // The same All › space path as the library's.
+  expect(nodeOf(view, 'breadcrumb')).toMatchObject({ items: [{ label: 'All', action: { name: 'all-spaces' } }, { label: 'App' }] })
   view = await panel(app, { name: 'search', value: 'chart' })
   expect(listed(view)).toEqual(['Sales chart'])
   view = await panel(app, { name: 'search', value: 'nothing like it' })
   expect(nodeOf(view, 'list')!.empty).toBe('Nothing matches.')
 
   // A worker's dock shows its space's.
-  const spawned = await tool(app, 'spawn_worker', { task: 'Look' })
+  const spawned = await tool(app, 'spawn_subagent', { task: 'Look' })
   await until(() => sessions.at(-1)!.prompt === 'Look')
   const worker = JSON.parse(spawned.text).chatId as string
   expect(listed(await panel(worker, { name: 'list', value: true }))).toEqual(['Notes', 'Sales chart'])
 
-  // A space without any says so, once its list has drawn, and points to the library.
+  // A space without any says so, once its list has drawn, and opens the library at All.
   const empty = create('Empty')
   view = await panel(empty)
   expect(nodeOf(view, 'list')!.empty).toContain('No artifacts in this space yet')
-  expect(nodeOf(view, 'heading')).toMatchObject({ text: 'This space', hint: expect.stringContaining('library') })
+  expect(nodeOf(view, 'breadcrumb')).toMatchObject({ items: [{ label: 'All' }, { label: 'Empty' }] })
+  expect(nodeOf(view, 'breadcrumb')).toMatchObject({ items: [{ action: { name: 'all-spaces' } }, {}] })
 })
 
 it('keeps a library of every space’s artifacts in a popup, filtered by space and searched, that opens one beside the chat', async () => {
@@ -294,23 +323,24 @@ it('keeps a library of every space’s artifacts in a popup, filtered by space a
   let view = await library(app)
   expect(view.type).toBe('split')
   expect(listed(view)).toEqual(['Sales chart'])
-  expect(nodeOf(view, 'heading')!.text).toBe('App')
+  expect(nodeOf(view, 'breadcrumb')!.items.at(-1)!.label).toBe('App')
 
-  // Every space's, the newest first with their space's name, the open one still open.
+  // All: each space as a folder; a search there finds every space's, the newest first with their space's name, the
+  // open one still open.
   view = await library(app, { name: 'space', value: null })
+  expect(nodeOf(view, 'list')!.items.map((i) => i.label)).toEqual(['App', 'Other'])
+  view = await library(app, { name: 'search', value: 'chart' })
   expect(listed(view)).toEqual(['Other chart', 'Sales chart'])
   expect(nodeOf(view, 'list')!.items[0]).toMatchObject({ detail: expect.stringMatching(/^Other · /), selected: false })
   expect(nodeOf(view, 'list')!.items[1]).toMatchObject({ selected: true })
   expect(nodeOf(view, 'list')!.items[0]!.badges).toBeUndefined()
   expect(nodeOf(view, 'search')).toMatchObject({ autofocus: true, submit: 'go' })
-  expect(texts(view)).toContain('All artifacts')
-  // The space filter: All, then each space (Home keeps none, so isn't one).
-  expect(menuLabels(view)[0]).toEqual(['All spaces', 'App', 'Other'])
+  expect(nodeOf(view, 'breadcrumb')!.items.map((i) => i.label)).toEqual(['All'])
 
   view = await library(app, { name: 'space', value: app })
   expect(listed(view)).toEqual(['Sales chart'])
   expect(nodeOf(view, 'list')!.items[0]!.detail).not.toContain('App')
-  expect(texts(view)).toContain('App')
+  expect(nodeOf(view, 'breadcrumb')!.items.at(-1)!.label).toBe('App')
   view = await library(app, { name: 'space', value: null })
   view = await library(app, { name: 'search', value: 'sales' })
   expect(listed(view)).toEqual(['Sales chart'])
@@ -337,16 +367,17 @@ it('keeps a library of every space’s artifacts in a popup, filtered by space a
   })
   expect(texts(await panel(app))).toContain('Other chart')
 
-  // In Home: the library, but nothing opens beside it.
+  // In Home: the library, at All, but nothing opens beside it.
   view = await library('main')
-  expect(listed(view)).toEqual(['Other chart', 'Sales chart'])
+  expect(nodeOf(view, 'list')!.items.map((i) => i.label)).toEqual(['Other', 'App'])
   expect(button(view, 'Open beside chat')).toBeUndefined()
   await library('main', { name: 'beside', value: { space: other, slug: 'other-chart' } })
   expect(JSON.stringify(messages)).toContain('Artifacts open beside a chat in a space')
 
   // Deleting one in the library closes it wherever it's open.
   view = await library(app, { name: 'delete', value: `${other}/other-chart` })
-  expect(listed(view)).toEqual(['Sales chart'])
+  expect(nodeOf(view, 'list')!.items.map((i) => `${i.label}: ${i.detail?.split(' · ')[0]}`)).toEqual(['App: 1 artifact', 'Other: 0 artifacts'])
+  expect(listed(await library(app, { name: 'search', value: 'chart' }))).toEqual(['Sales chart'])
   expect(texts(await panel(app))).toContain('Sales chart')
   await library(app, { name: 'open', value: { space: other, slug: 'gone' } })
   expect(JSON.stringify(messages)).toContain('That artifact is gone')
@@ -355,7 +386,9 @@ it('keeps a library of every space’s artifacts in a popup, filtered by space a
 it('says the library is empty only when no space has any', async () => {
   const { library } = await start()
   const view = await library('main')
-  expect(nodeOf(view, 'list')).toBeUndefined()
+  // The list and search stay drawn, empty; the one empty state is in the main pane.
+  expect(nodeOf(view, 'search')).toBeDefined()
+  expect(nodeOf(view, 'list')).toMatchObject({ items: [] })
   expect(nodeOf(view, 'empty')).toMatchObject({ title: 'No artifacts yet', text: expect.stringContaining('Artifacts are made in spaces') })
 })
 
@@ -424,6 +457,15 @@ it('opens a file with the platform’s own opener, and says how long ago briefly
   expect(slugOf('Sales: Q3 (draft)')).toBe('sales-q3-draft')
   const now = Date.parse('2026-06-01T12:00:00Z')
   expect(ago('2026-06-01T11:59:30Z', now)).toBe('just now')
-  expect(ago('2026-06-01T11:00:00Z', now)).toBe('1h ago')
-  expect(ago('2026-05-30T12:00:00Z', now)).toBe('2d ago')
+  expect(ago('2026-06-01T11:55:00Z', now)).toBe('5m')
+  expect(ago('2026-06-01T11:00:00Z', now)).toBe('1h')
+  expect(ago('2026-05-31T06:00:00Z', now)).toBe('yesterday')
+  // Older ones read like Notes' lists: a weekday this week, then the date, with the year only for other years.
+  expect(ago('2026-05-28T12:00:00Z', now)).toBe(new Date('2026-05-28T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short' }))
+  expect(ago('2026-03-01T12:00:00Z', now)).toBe(new Date('2026-03-01T12:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short' }))
+  expect(ago('2025-12-01T12:00:00Z', now)).toBe(new Date('2025-12-01T12:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }))
+  expect(ago('2025-12-01T12:00:00Z', now)).not.toMatch(/\//)
+  // In a sentence (a version's hint), counts say "ago" and words and dates don't.
+  expect(agoPhrase('2026-06-01T11:00:00Z', now)).toBe('1h ago')
+  expect(agoPhrase('2026-05-31T06:00:00Z', now)).toBe('yesterday')
 })

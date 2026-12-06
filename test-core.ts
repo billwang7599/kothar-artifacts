@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach } from 'vitest'
 import type { ExtensionView } from '@kothar/extension-api'
 import { startCore } from '@kothar/core/main'
-import type { Adapter, ClientMessage, CoreMessage, SessionOptions } from '@kothar/core/shared'
+import type { Adapter, ClientMessage, CoreMessage, EngineEvent, SessionOptions } from '@kothar/core/shared'
 import { sandboxingMachine } from '@kothar/core/test-machine'
 import { until as waitUntil } from '@kothar/core/test-wait'
 import home from '../home/index.ts'
@@ -20,13 +20,13 @@ export const until = (check: () => boolean) => waitUntil(check, { tries: 600 })
 
 export async function start() {
   const garage = realpathSync(mkdtempSync(join(tmpdir(), 'kothar-av-')))
-  const sessions: { options: SessionOptions; prompt?: string }[] = []
+  const sessions: { options: SessionOptions; prompt?: string; emit: (event: EngineEvent) => void }[] = []
   const held: Adapter = {
     id: 'held',
     kotharMcp: true,
     detect: async () => ({ installed: true, signedIn: true }),
     start(_machine, options, emit) {
-      const session: (typeof sessions)[number] = { options }
+      const session: (typeof sessions)[number] = { options, emit }
       sessions.push(session)
       return {
         prompt(text) {
@@ -69,6 +69,20 @@ export async function start() {
     handle({ type: 'chat.interrupt', chatId })
     return { isError: result.isError === true, text: result.content[0].text as string, instructions: options.instructions }
   }
+  // A turn that plays events (such as an edit tool call naming a file) and ends; run() does what the turn's commands
+  // would, such as writing a file, before it ends. Resolves once the chat is idle and extensions heard of it.
+  const turn = async (chatId: string, events: EngineEvent[] = [], run?: () => void) => {
+    const seen = sessions.length
+    handle({ type: 'chat.send', chatId, text: 'Go' })
+    await until(() => sessions.length > seen && sessions.at(-1)!.prompt !== undefined)
+    const session = sessions.at(-1)!
+    for (const event of events) session.emit(event)
+    run?.()
+    session.emit({ type: 'turn.completed' })
+    await until(() => core.chats().find((c) => c.id === chatId)?.status === 'idle')
+    // onTurnCompleted's look through the work folder is async.
+    await new Promise((r) => setTimeout(r, 150))
+  }
   const views = (chatId: string) => messages.filter((m) => m.type === 'extension.panel' && m.chatId === chatId)
   const panel = async (chatId: string, action?: { name: string; value?: unknown }, id = 'artifacts'): Promise<ExtensionView> => {
     const seen = views(chatId).length
@@ -80,7 +94,7 @@ export async function start() {
     return shown.view
   }
   const library = (chatId: string, action?: { name: string; value?: unknown }) => panel(chatId, action, 'library')
-  return { core, garage, sessions, handle, create, tool, panel, library, messages }
+  return { core, garage, sessions, handle, create, tool, turn, panel, library, messages, port: kothar.port, token: kothar.token }
 }
 
 // Every node of a view, depth first.
@@ -93,7 +107,8 @@ export const nodeOf = <T extends ExtensionView['type']>(view: ExtensionView, typ
   nodes(view).find((n): n is Extract<ExtensionView, { type: T }> => n.type === type)
 
 
-export const menus = (view: ExtensionView) => nodes(view).flatMap((n) => (n.type === 'menu' ? [n] : []))
+// ⋯ menus and Actions lists alike: both hold menu entries.
+export const menus = (view: ExtensionView) => nodes(view).flatMap((n) => (n.type === 'menu' || n.type === 'actions' ? [n] : []))
 export const menuLabels = (view: ExtensionView) => menus(view).map((m) => m.items.flatMap((i) => ('label' in i ? [i.label] : [])))
 export const listed = (view: ExtensionView) => nodeOf(view, 'list')!.items.map((i) => i.label)
 export const buttons = (view: ExtensionView) => nodes(view).flatMap((n) => (n.type === 'button' ? [n] : []))
