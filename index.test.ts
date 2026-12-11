@@ -120,21 +120,45 @@ it('has a Make artifacts setting, Only when asked by default, and When useful br
   expect((await tool(app, 'list_artifacts')).instructions).toContain(INSTRUCTIONS.asked)
 })
 
-it('puts a card in the chat that opens the artifact, and slides the panel in beside the chat', async () => {
-  const { create, tool, messages } = await start()
+it('puts a card in the chat that opens the artifact in the library popup, and slides the panel in beside the chat', async () => {
+  const { create, tool, messages, library } = await start()
   const app = create('App')
+  const other = create('Other')
   await tool(app, 'create_artifact', { title: 'One', type: 'html', content: '<p>1</p>', description: 'The first' })
   await tool(app, 'update_artifact', { artifact: 'one', content: '<p>1b</p>', change: 'Bolder' })
+  await tool(other, 'create_artifact', { title: 'Elsewhere', type: 'markdown', content: '# Hi' })
   const notes = messages.flatMap((m) => (m.type === 'chat.entry' && m.chatId === app && m.entry.type === 'extension.note' ? [m.entry] : []))
   expect(notes).toEqual([
     expect.objectContaining({
       text: 'The first',
-      panel: 'artifacts',
-      action: { name: 'open', value: { space: app, slug: 'one', version: 1 } },
+      panel: 'library',
+      action: { name: 'show', value: { space: app, slug: 'one', version: 1 } },
       card: { title: 'One', badge: 'HTML', detail: 'v1' },
     }),
-    expect.objectContaining({ text: 'Bolder', card: { title: 'One', badge: 'HTML', detail: 'v2' } }),
+    expect.objectContaining({
+      text: 'Bolder',
+      panel: 'library',
+      action: { name: 'show', value: { space: app, slug: 'one', version: 2 } },
+      card: { title: 'One', badge: 'HTML', detail: 'v2' },
+    }),
   ])
+
+  // Clicking the first card: the library shows that artifact at the card's version, picked, in its own space, even
+  // when the library was left on another space with a search typed.
+  await library(app, { name: 'space', value: other })
+  await library(app, { name: 'search', value: 'elsewhere' })
+  let view = await library(app, notes[0]!.action)
+  expect(texts(view)).toContain('v1 of 2')
+  expect(nodeOf(view, 'html')!.html).toBe('<p>1</p>')
+  expect(view).toMatchObject({ type: 'split', open: true })
+  expect(nodeOf(view, 'breadcrumb')!.items.at(-1)!.label).toBe('App')
+  expect(nodeOf(view, 'list')!.items.find((i) => i.selected)?.label).toBe('One')
+  // The newer card: the latest version.
+  view = await library(app, notes[1]!.action)
+  expect(texts(view)).toContain('v2 of 2')
+  // From Home too, which has no space of its own.
+  view = await library('main', notes[0]!.action)
+  expect(texts(view)).toContain('v1 of 2')
   expect(messages.filter((m) => m.type === 'extension.panel.show')).toContainEqual({
     type: 'extension.panel.show',
     chatId: app,

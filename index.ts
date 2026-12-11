@@ -40,7 +40,7 @@ import {
 // components, SVGs, Mermaid diagrams, Markdown documents and code files. Notes are the user's own documents; artifacts
 // are what agents build. Every change is a new version, the old ones kept. A space's show in a panel docked beside the
 // chat, which opens by itself when an agent makes or changes one, and as a card in the transcript. The library, a popup
-// (⌘⇧A, or the Artifacts launcher), opens on the chat's space and lists any space's. Pages draw in Kothar's sandboxed
+// (⌘⇧A, the Artifacts launcher, or a card), opens on the chat's space (a card's: its artifact) and lists any space's. Pages draw in Kothar's sandboxed
 // frame: scripts run, but nothing reaches Kothar, its token or the network. Everything is local: no links to share.
 // The same lists also hold the PDFs a space's agents made in its folders (files.ts): referenced where they are, never
 // copied, and shown in the window's PDF viewer.
@@ -232,15 +232,12 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     for (const id of new Set([chatId, artifact.spaceId])) host.showPanel(id, 'artifacts')
   }
 
+  // A card in the transcript for an artifact at a version: clicking it opens the library popup on that version.
   const noteFor = (host: ExtensionHost, chatId: string, artifact: Artifact, text: string) =>
     host.note(chatId, text, {
-      panel: 'artifacts',
-      action: { name: 'open', value: { space: artifact.spaceId, slug: artifact.slug, version: latest(artifact).n } },
-      card: {
-        title: artifact.title,
-        badge: artifact.type === 'code' ? (artifact.language ?? 'Code') : TYPE_LABEL[artifact.type],
-        detail: `v${latest(artifact).n}`,
-      },
+      panel: 'library',
+      action: { name: 'show', value: { space: artifact.spaceId, slug: artifact.slug, version: latest(artifact).n } },
+      card: { title: artifact.title, badge: badgeOf(artifact), detail: `v${latest(artifact).n}` },
     })
 
   const badgeOf = (artifact: Entry) =>
@@ -785,11 +782,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         if (!found) throw new Error('That version is gone')
         const restored = addVersion(host, artifact, contentOf(artifact, found.n), { restored: found.n })
         delete state.version
-        host.note(artifact.spaceId, `Restored v${found.n} as v${latest(restored).n}`, {
-          panel: 'artifacts',
-          action: { name: 'open', value: { space: restored.spaceId, slug: restored.slug } },
-          card: { title: restored.title, badge: badgeOf(restored), detail: `v${latest(restored).n}` },
-        })
+        noteFor(host, artifact.spaceId, restored, `Restored v${found.n} as v${latest(restored).n}`)
         host.refresh()
         return true
       }
@@ -1040,6 +1033,14 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
               openIn(library, named(host, action.value))
               library.picked = true
               return
+            case 'show': {
+              // A card in the chat: its artifact at its version, in that artifact's space with the search cleared, so
+              // the list beside it holds it.
+              const artifact = named(host, action.value)
+              openIn(library, artifact, ((action.value ?? {}) as { version?: unknown }).version)
+              Object.assign(library, { space: artifact.spaceId, query: '', picked: true })
+              return
+            }
             case 'go': {
               // Enter in the search: the best match opens.
               const all = spaces(host)
