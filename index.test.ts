@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { ago, agoPhrase, applyEdits, createArtifactsExtension, diffLines, INSTRUCTIONS, MAX_CONTENT_BYTES, openerFor, slugOf, toolDescription } from './index.ts'
+import { applyEdits, createArtifactsExtension, diffLines, INSTRUCTIONS, MAX_CONTENT_BYTES, openerFor, slugOf, toolDescription } from './index.ts'
 import { button, buttons, listed, menuLabels, nodeOf, nodes, start, texts, until } from './test-core.ts'
 
 const PAGE = '<!doctype html><title>Chart</title><svg><rect width="4" height="4"/></svg>'
@@ -261,7 +261,7 @@ it('steps through versions, shows the code and what changed, restores one, and r
     options: [{ value: 'preview', label: 'Preview' }, { value: 'code', label: 'Code' }, { value: 'changes', label: 'Changes' }],
   })
   // The rarer actions are in ⋯; the dock is beside the chat already.
-  expect(menuLabels(view)).toEqual([['Open in browser', 'Rename…', 'Delete']])
+  expect(menuLabels(view)).toEqual([['Open in browser', 'Rename', 'Delete']])
 
   view = await panel(app, { name: 'tab', value: 'changes' })
   expect(texts(view)).toContain('v1 → v2: 1 added, 1 removed')
@@ -290,14 +290,29 @@ it('steps through versions, shows the code and what changed, restores one, and r
   await panel(app, { name: 'list', value: false })
   expect(nodeOf(await panel(app), 'html')!.web).toBe(true)
 
-  view = await panel(app, { name: 'renaming', value: true })
-  expect(nodeOf(view, 'form')!.fields[0]).toMatchObject({ name: 'title', value: 'Mock' })
-  view = await panel(app, { name: 'rename', value: { title: 'Final mock' } })
+  // The open artifact's title renames in place: its heading says so, Rename in its Actions opens that field, and
+  // there's no form. Saving sends the new title; an empty or unchanged one changes nothing.
+  expect(nodeOf(view, 'heading')).toMatchObject({ text: 'Mock', rename: 'rename' })
+  const actions = nodeOf(view, 'actions')!
+  expect(actions.items).toContainEqual({ label: 'Rename', rename: 'rename' })
+  expect(nodes(view).some((n) => n.type === 'form' && n.fields.some((f) => f.name === 'title'))).toBe(false)
+  view = await panel(app, { name: 'rename', value: ' Final mock ' })
   expect(nodeOf(view, 'heading')!.text).toBe('Final mock')
-  expect(nodes(view).some((n) => n.type === 'form' && n.fields[0]?.name === 'title')).toBe(false)
-  // A refused action shows its error, and the panel stays as it was.
-  expect(nodeOf(await panel(app, { name: 'rename', value: { title: ' ' } }), 'heading')!.text).toBe('Final mock')
-  expect(JSON.stringify(messages)).toContain('An artifact needs a title')
+  expect(JSON.parse(readFileSync(join(dir, 'artifact.json'), 'utf8')).title).toBe('Final mock')
+  expect(nodeOf(await panel(app, { name: 'rename', value: ' ' }), 'heading')!.text).toBe('Final mock')
+  // A refused title shows its error, and the panel stays as it was.
+  expect(nodeOf(await panel(app, { name: 'rename', value: 'x'.repeat(500) }), 'heading')!.text).toBe('Final mock')
+  expect(JSON.stringify(messages)).toMatch(/title/i)
+
+  // Its row in the list renames in place too: the list says so, and a new title is saved; an empty one isn't.
+  await panel(app, { name: 'rename-row', value: { key: `${app}/mock`, text: ' Launch mock ' } })
+  expect(JSON.parse(readFileSync(join(dir, 'artifact.json'), 'utf8')).title).toBe('Launch mock')
+  await panel(app, { name: 'rename-row', value: { key: `${app}/mock`, text: '  ' } })
+  expect(JSON.parse(readFileSync(join(dir, 'artifact.json'), 'utf8')).title).toBe('Launch mock')
+  const rows = nodeOf(await panel(app, { name: 'list', value: true }), 'list')!
+  expect(rows).toMatchObject({ rename: 'rename-row' })
+  expect(rows.items[0]).toMatchObject({ label: 'Launch mock', rename: { value: 'Launch mock' } })
+  await panel(app, { name: 'list', value: false })
 
   view = await panel(app, { name: 'delete', value: `${app}/mock` })
   expect(existsSync(dir)).toBe(false)
@@ -376,7 +391,7 @@ it('keeps a library of every space’s artifacts in a popup, filtered by space a
   view = await library(app, { name: 'open', value: { space: other, slug: 'other-chart' } })
   expect(texts(view)).toContain('Other chart')
   expect(button(view, 'Open beside chat')).toMatchObject({ action: { name: 'beside', value: { space: other, slug: 'other-chart' } } })
-  expect(menuLabels(view).at(-1)).toEqual(['Open in browser', 'Rename…', 'Delete'])
+  expect(menuLabels(view).at(-1)).toEqual(['Open in browser', 'Rename', 'Delete'])
   expect(nodeOf(view, 'html')).toBeDefined()
 
   // Open beside chat: the popup closes, and the dock opens to it beside this chat, though it's another space's.
@@ -474,22 +489,9 @@ it('diffs versions as hunks with context, and says when they are too big to comp
   expect(diffLines(many(1), many(2))).toEqual({ tooBig: true })
 })
 
-it('opens a file with the platform’s own opener, and says how long ago briefly', () => {
+it('opens a file with the platform’s own opener', () => {
   expect(openerFor('darwin', '/a/v1.html')).toEqual(['open', ['/a/v1.html']])
   expect(openerFor('linux', '/a/v1.html')).toEqual(['xdg-open', ['/a/v1.html']])
   expect(openerFor('win32', 'C:\\a\\v1.html')).toEqual(['cmd', ['/c', 'start', '', 'C:\\a\\v1.html']])
   expect(slugOf('Sales: Q3 (draft)')).toBe('sales-q3-draft')
-  const now = Date.parse('2026-06-01T12:00:00Z')
-  expect(ago('2026-06-01T11:59:30Z', now)).toBe('just now')
-  expect(ago('2026-06-01T11:55:00Z', now)).toBe('5m')
-  expect(ago('2026-06-01T11:00:00Z', now)).toBe('1h')
-  expect(ago('2026-05-31T06:00:00Z', now)).toBe('yesterday')
-  // Older ones read like Notes' lists: a weekday this week, then the date, with the year only for other years.
-  expect(ago('2026-05-28T12:00:00Z', now)).toBe(new Date('2026-05-28T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short' }))
-  expect(ago('2026-03-01T12:00:00Z', now)).toBe(new Date('2026-03-01T12:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short' }))
-  expect(ago('2025-12-01T12:00:00Z', now)).toBe(new Date('2025-12-01T12:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }))
-  expect(ago('2025-12-01T12:00:00Z', now)).not.toMatch(/\//)
-  // In a sentence (a version's hint), counts say "ago" and words and dates don't.
-  expect(agoPhrase('2026-06-01T11:00:00Z', now)).toBe('1h ago')
-  expect(agoPhrase('2026-05-31T06:00:00Z', now)).toBe('yesterday')
 })
