@@ -434,7 +434,13 @@ it('keeps a library of every space’s artifacts in a popup, filtered by space a
 
   // Deleting one in the library closes it wherever it's open.
   view = await library(app, { name: 'delete', value: `${other}/other-chart` })
-  expect(nodeOf(view, 'list')!.items.map((i) => `${i.label}: ${i.detail?.split(' · ')[0]}`)).toEqual(['App: 1 artifact', 'Other: 0 artifacts'])
+  expect(nodeOf(view, 'list')!.items.map((i) => `${i.label}: ${i.detail?.split(' · ')[0]}`)).toEqual(['App: 1 artifact'])
+  // A space with no artifacts is left out of the folders, unless it's the one you're in.
+  expect(nodeOf(await library('main'), 'list')!.items.map((i) => i.label)).toEqual(['App'])
+  expect(nodeOf(await library(other, { name: 'space', value: null }), 'list')!.items.map((i) => `${i.label}: ${i.detail?.split(' · ')[0]}`)).toEqual([
+    'Other: 0 artifacts',
+    'App: 1 artifact',
+  ])
   expect(listed(await library(app, { name: 'search', value: 'chart' }))).toEqual(['Sales chart'])
   expect(texts(await panel(app))).toContain('Sales chart')
   await library(app, { name: 'open', value: { space: other, slug: 'gone' } })

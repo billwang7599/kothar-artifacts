@@ -648,14 +648,16 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       items: library.space ? [{ label: 'All', action: up, hint: 'Every space’s artifacts' }, { label: names.get(library.space) ?? 'This space' }] : [{ label: 'All' }],
       ...(library.space && { up }),
     }
-    // All, with nothing searched: each space as a folder, this one first whatever the order, by default the one changed
-    // last next.
+    // All, with nothing searched: each space that has artifacts as a folder (and this one even when empty), this one
+    // first whatever the order, by default the one changed last next.
     const folders = (): ExtensionListItem[] =>
       sortRows(
-        all.map((s) => {
-          const own = entriesIn(host, s.id)
-          return { s, count: own.length, at: own.reduce((last, a) => (changedAt(a) > last ? changedAt(a) : last), '') }
-        }),
+        all
+          .map((s) => {
+            const own = entriesIn(host, s.id)
+            return { s, count: own.length, at: own.reduce((last, a) => (changedAt(a) > last ? changedAt(a) : last), '') }
+          })
+          .filter((f) => f.count > 0 || f.s.id === own?.id),
         folderOrder(host),
         { activity: (f) => f.at, name: (f) => f.s.name, count: (f) => f.count, created: (f) => host.chat(f.s.id)?.createdAt },
         (f) => f.s.id === own?.id,
