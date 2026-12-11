@@ -143,7 +143,7 @@ it('puts a card in the chat that opens the artifact in the library popup, and sl
         detail: 'v1',
         // Expand opens the page popup; Open in browser only sends, to that popup's panel.
         buttons: [
-          { label: 'Expand', icon: 'maximize', panel: 'page', action: { name: 'expand', value: { space: app, slug: 'one', version: 1 } } },
+          { label: 'Expand', icon: 'maximize', panel: 'page', action: { name: 'expand', value: { space: app, slug: 'one', version: 1 } }, keys: 'Mod+Shift+F' },
           { label: 'Open in browser', icon: 'external', panel: 'page', open: false, action: { name: 'browser', value: { space: app, slug: 'one', version: 1 } } },
         ],
       },
@@ -280,7 +280,7 @@ it('steps through versions, shows the code and what changed, restores one, and r
     options: [{ value: 'preview', label: 'Preview' }, { value: 'code', label: 'Code' }, { value: 'changes', label: 'Changes' }],
   })
   // The rarer actions are in ⋯; the dock is beside the chat already.
-  expect(menuLabels(view)).toEqual([['Open in browser', 'Rename', 'Delete']])
+  expect(menuLabels(view)).toEqual([['Expand', 'Open in browser', 'Rename', 'Delete']])
 
   view = await panel(app, { name: 'tab', value: 'changes' })
   expect(texts(view)).toContain('v1 → v2: 1 added, 1 removed')
@@ -410,7 +410,7 @@ it('keeps a library of every space’s artifacts in a popup, filtered by space a
   view = await library(app, { name: 'open', value: { space: other, slug: 'other-chart' } })
   expect(texts(view)).toContain('Other chart')
   expect(button(view, 'Open beside chat')).toMatchObject({ action: { name: 'beside', value: { space: other, slug: 'other-chart' } } })
-  expect(menuLabels(view).at(-1)).toEqual(['Open in browser', 'Rename', 'Delete'])
+  expect(menuLabels(view).at(-1)).toEqual(['Expand', 'Open in browser', 'Rename', 'Delete'])
   expect(nodeOf(view, 'html')).toBeDefined()
 
   // Open beside chat: the popup closes, and the dock opens to it beside this chat, though it's another space's.
@@ -526,7 +526,15 @@ it('expands a page to fill the window, at the version shown, from its header or 
   // In the library, at v1: Expand is an icon button that opens the page popup, and sends that version.
   let view = await library(app, { name: 'show', value: { space: app, slug: 'lesson', version: 1 } })
   const expand = button(view, 'Expand')!
-  expect(expand).toMatchObject({ icon: 'maximize', popup: 'page', action: { name: 'expand', value: { space: app, slug: 'lesson', version: 1 } } })
+  expect(expand).toMatchObject({ icon: 'maximize', popup: 'page', keys: 'Mod+Shift+F', action: { name: 'expand', value: { space: app, slug: 'lesson', version: 1 } } })
+  // Its Actions list has Expand too, on ⌘⇧F (Ctrl+Shift+F elsewhere), opening the same popup with the same version.
+  expect(nodeOf(view, 'actions')!.items[0]).toEqual({
+    label: 'Expand',
+    action: { name: 'expand', value: { space: app, slug: 'lesson', version: 1 } },
+    popup: 'page',
+    keys: 'Mod+Shift+F',
+    hint: 'Fill the window',
+  })
   expect(button(view, 'Open in browser')).toMatchObject({ icon: 'external', action: { name: 'browser', value: { space: app, slug: 'lesson', version: 1 } } })
   await library(app, expand.action)
   let page = await panel(app, undefined, 'page')
@@ -545,5 +553,6 @@ it('expands a page to fill the window, at the version shown, from its header or 
   view = await panel(app, { name: 'open', value: { space: app, slug: 'notes' } })
   expect(button(view, 'Expand')).toBeUndefined()
   expect(button(view, 'Open in browser')).toBeUndefined()
+  expect(nodeOf(view, 'actions')!.items.some((i) => 'label' in i && i.label === 'Expand')).toBe(false)
   expect(texts(await panel(app, { name: 'expand', value: { space: app, slug: 'notes' } }, 'page'))).toEqual(['This artifact is gone.'])
 })

@@ -81,8 +81,10 @@ const changedAt = (entry: Entry) => (isFile(entry) ? entry.changedAt : latest(en
 const entriesIn = (host: ExtensionHost, spaceId: string): Entry[] =>
   [...artifactsIn(host, spaceId), ...filesIn(host, spaceId)].sort((a, b) => changedAt(b).localeCompare(changedAt(a)) || a.title.localeCompare(b.title))
 
-// The popup a page expands into, filling the window.
+// The popup a page expands into, filling the window, and the keys of Expand (⌘⇧F, Ctrl+Shift+F elsewhere): the
+// Actions entry's, the card's button's, and shown on the header's icon.
 const PAGE = 'page'
+export const EXPAND_KEYS = 'Mod+Shift+F'
 const keyOf = (artifact: Pick<Entry, 'spaceId' | 'slug'>) => `${artifact.spaceId}/${artifact.slug}`
 // A list row renamed in place: { key, text }.
 const RENAME_ROW = 'rename-row'
@@ -243,11 +245,11 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
   // and on its card in the chat.
   type At = { space: string; slug: string; version: number }
   const pageButtons = (artifact: Artifact, at: At): ExtensionView[] => [
-    ...(drawsAsPage(artifact) ? [{ type: 'button', label: 'Expand', icon: 'maximize', action: { name: 'expand', value: at }, popup: PAGE } as ExtensionView] : []),
+    ...(drawsAsPage(artifact) ? [{ type: 'button', label: 'Expand', icon: 'maximize', action: { name: 'expand', value: at }, popup: PAGE, keys: EXPAND_KEYS } as ExtensionView] : []),
     ...(opensInBrowser(artifact) ? [{ type: 'button', label: 'Open in browser', icon: 'external', action: { name: 'browser', value: at } } as ExtensionView] : []),
   ]
   const cardButtons = (artifact: Artifact, at: At): ExtensionNoteCardButton[] => [
-    { label: 'Expand', icon: 'maximize', panel: PAGE, action: { name: 'expand', value: at } },
+    { label: 'Expand', icon: 'maximize', panel: PAGE, action: { name: 'expand', value: at }, keys: EXPAND_KEYS },
     ...(opensInBrowser(artifact) ? [{ label: 'Open in browser', icon: 'external', panel: PAGE, open: false, action: { name: 'browser', value: at } }] : []),
   ]
 
@@ -331,11 +333,14 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     const versionHint = (v: ArtifactVersion) =>
       [v.restored !== undefined ? `Restored from v${v.restored}` : v.change, host.time.agoSentence(v.at)].filter(Boolean).join(' · ')
 
-    // The rarer actions, in its Actions list (⌘K) until asked for.
+    // Expand and Open in browser, as icons first in the row: what a page is opened for most, one click away.
+    const at = { space: artifact.spaceId, slug: artifact.slug, version: shown.n }
+    // The rarer actions, in its Actions list (⌘K) until asked for; Expand is there too, for its keys.
     const more: ExtensionView = {
       type: 'actions',
       label: `Actions for ${artifact.title}`,
       items: [
+        ...(drawsAsPage(artifact) ? [{ label: 'Expand', action: { name: 'expand', value: at }, popup: PAGE, keys: EXPAND_KEYS, hint: 'Fill the window' }] : []),
         ...(opensInBrowser(artifact)
           ? [
               {
@@ -405,8 +410,6 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     ]
     const tabs: ExtensionView[] =
       tabOptions.length > 1 ? [{ type: 'segmented', label: 'Show', value: tab, action: 'tab', options: tabOptions }] : []
-    // Expand and Open in browser, as icons first in the row: what a page is opened for most, one click away.
-    const at = { space: artifact.spaceId, slug: artifact.slug, version: shown.n }
     const actions: ExtensionView[] = [
       ...pageButtons(artifact, at),
       ...(beside
