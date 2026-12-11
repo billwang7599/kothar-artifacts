@@ -121,3 +121,7 @@ export function previewOf(artifact: Artifact, content: string, options: { web: b
 
 /** Whether a page opened in the browser outside Kothar shows it: one that needs Kothar's libraries doesn't. */
 export const opensInBrowser = (artifact: Pick<Artifact, 'type'>) => artifact.type === 'html' || artifact.type === 'svg'
+
+/** Whether it draws as a page in Kothar's frame (html, react, svg, mermaid), so it can be expanded to fill the window. */
+export const drawsAsPage = (artifact: Pick<Artifact, 'type'>) =>
+  artifact.type === 'html' || artifact.type === 'react' || artifact.type === 'svg' || artifact.type === 'mermaid'

@@ -100,6 +100,10 @@ it('says only when asked in its tool descriptions, and no longer pushes long con
   expect(description('create_artifact')).toContain('only when the user asks')
   expect(description('create_artifact')).toContain('code for a coding task in files')
   expect(description('create_artifact')).not.toContain('15 lines')
+  // An interactive page by default; another type only when it clearly fits better.
+  expect(description('create_artifact')).toContain('html is the default')
+  expect(description('create_artifact')).toContain('only when it clearly fits better')
+  expect(description('create_artifact')).toContain('inline')
   expect(description('update_artifact')).toContain('only when the user asks')
 })
 
@@ -133,15 +137,27 @@ it('puts a card in the chat that opens the artifact in the library popup, and sl
       text: 'The first',
       panel: 'library',
       action: { name: 'show', value: { space: app, slug: 'one', version: 1 } },
-      card: { title: 'One', badge: 'HTML', detail: 'v1' },
+      card: {
+        title: 'One',
+        badge: 'HTML',
+        detail: 'v1',
+        // Expand opens the page popup; Open in browser only sends, to that popup's panel.
+        buttons: [
+          { label: 'Expand', icon: 'maximize', panel: 'page', action: { name: 'expand', value: { space: app, slug: 'one', version: 1 } } },
+          { label: 'Open in browser', icon: 'external', panel: 'page', open: false, action: { name: 'browser', value: { space: app, slug: 'one', version: 1 } } },
+        ],
+      },
     }),
     expect.objectContaining({
       text: 'Bolder',
       panel: 'library',
       action: { name: 'show', value: { space: app, slug: 'one', version: 2 } },
-      card: { title: 'One', badge: 'HTML', detail: 'v2' },
+      card: expect.objectContaining({ title: 'One', badge: 'HTML', detail: 'v2' }),
     }),
   ])
+  // A document isn't a page: its card has no buttons.
+  const elsewhere = messages.findLast((m) => m.type === 'chat.entry' && m.chatId === other && m.entry.type === 'extension.note')
+  expect(elsewhere?.type === 'chat.entry' && elsewhere.entry.type === 'extension.note' && elsewhere.entry.card).toEqual({ title: 'Elsewhere', badge: 'Document', detail: 'v1' })
 
   // Clicking the first card: the library shows that artifact at the card's version, picked, in its own space, even
   // when the library was left on another space with a search typed.
@@ -178,13 +194,16 @@ it('docks beside the chat in spaces, and has a library popup with a launcher and
   }
   const ours = (chatId: string) => panelsOf(chatId).filter((p) => p.extension === 'artifacts')
   const library = { extension: 'artifacts', id: 'library', title: 'Artifacts', icon: 'layers', placement: 'popup', shortcut: 'Mod+Shift+A', launcher: true }
+  // A page expanded to fill the window: no launcher or keys, only Expand opens it.
+  const page = { extension: 'artifacts', id: 'page', title: 'Artifact', icon: 'layers', placement: 'popup', size: 'full' }
   // One launcher, which opens the library; the dock isn't a tab, and no sidebar tab lists them.
   expect(ours(app)).toEqual([
     { extension: 'artifacts', id: 'artifacts', title: 'Artifacts', icon: 'layers', placement: 'dock', tab: false },
     library,
+    page,
   ])
   // Home keeps none, but the library opens there too.
-  expect(ours('main')).toEqual([library])
+  expect(ours('main')).toEqual([library, page])
 })
 
 it('previews each type as it should look, sandboxed and offline', async () => {
@@ -253,7 +272,7 @@ it('steps through versions, shows the code and what changed, restores one, and r
   expect(nodeOf(view, 'html')).toMatchObject({ html: '<p>two</p>\n<p>same</p>', label: 'Mock', errors: `error:${app}/mock@2` })
   expect(nodeOf(view, 'copy')).toMatchObject({ label: 'Copy', text: '<p>two</p>\n<p>same</p>' })
   expect(nodeOf(view, 'download')).toMatchObject({ filename: 'mock-v2.html', mimeType: 'text/html' })
-  expect(buttons(view).map((b) => b.label)).toEqual(['← This space', '‹', '›'])
+  expect(buttons(view).map((b) => b.label)).toEqual(['← This space', '‹', '›', 'Expand', 'Open in browser'])
   expect(nodeOf(view, 'segmented')).toMatchObject({
     label: 'Show',
     value: 'preview',
@@ -494,4 +513,37 @@ it('opens a file with the platform’s own opener', () => {
   expect(openerFor('linux', '/a/v1.html')).toEqual(['xdg-open', ['/a/v1.html']])
   expect(openerFor('win32', 'C:\\a\\v1.html')).toEqual(['cmd', ['/c', 'start', '', 'C:\\a\\v1.html']])
   expect(slugOf('Sales: Q3 (draft)')).toBe('sales-q3-draft')
+})
+
+it('expands a page to fill the window, at the version shown, from its header or its card', async () => {
+  const { create, tool, panel, library } = await start()
+  const app = create('App')
+  await tool(app, 'create_artifact', { title: 'Lesson', type: 'html', content: '<p>one</p>' })
+  await tool(app, 'update_artifact', { artifact: 'lesson', content: '<p>two</p>', change: 'Second' })
+  await tool(app, 'create_artifact', { title: 'Counter', type: 'react', content: COMPONENT })
+  await tool(app, 'create_artifact', { title: 'Notes', type: 'markdown', content: '# Hi' })
+
+  // In the library, at v1: Expand is an icon button that opens the page popup, and sends that version.
+  let view = await library(app, { name: 'show', value: { space: app, slug: 'lesson', version: 1 } })
+  const expand = button(view, 'Expand')!
+  expect(expand).toMatchObject({ icon: 'maximize', popup: 'page', action: { name: 'expand', value: { space: app, slug: 'lesson', version: 1 } } })
+  expect(button(view, 'Open in browser')).toMatchObject({ icon: 'external', action: { name: 'browser', value: { space: app, slug: 'lesson', version: 1 } } })
+  await library(app, expand.action)
+  let page = await panel(app, undefined, 'page')
+  expect(texts(page)).toEqual(['Lesson', 'v1'])
+  expect(nodeOf(page, 'html')).toMatchObject({ html: '<p>one</p>', label: 'Lesson', errors: `error:${app}/lesson@1` })
+  expect(button(page, 'Open in browser')).toMatchObject({ icon: 'external' })
+
+  // From a card, straight to the page panel: the latest version, and no version line for an artifact with one.
+  page = await panel(app, { name: 'expand', value: { space: app, slug: 'counter', version: 1 } }, 'page')
+  expect(texts(page)).toEqual(['Counter'])
+  expect(nodeOf(page, 'html')!.libraries).toEqual(['tailwind', 'react'])
+  // A React page needs Kothar's libraries, so it doesn't open in a browser.
+  expect(button(page, 'Open in browser')).toBeUndefined()
+
+  // A document has neither.
+  view = await panel(app, { name: 'open', value: { space: app, slug: 'notes' } })
+  expect(button(view, 'Expand')).toBeUndefined()
+  expect(button(view, 'Open in browser')).toBeUndefined()
+  expect(texts(await panel(app, { name: 'expand', value: { space: app, slug: 'notes' } }, 'page'))).toEqual(['This artifact is gone.'])
 })

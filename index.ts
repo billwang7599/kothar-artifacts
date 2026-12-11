@@ -5,13 +5,14 @@ import type {
   ExtensionAction,
   ExtensionHost,
   ExtensionListItem,
+  ExtensionNoteCardButton,
   ExtensionView,
   TurnSummary,
 } from '@kothar/extension-api'
 import { diffLines } from './diff.ts'
 import { filesIn, hideFile, noteTurnFiles, type FileArtifact } from './files.ts'
 import { byCount, byDate, byName, orderOf, saveOrder, sortRows, sortView, type Order } from './list-sort.ts'
-import { opensInBrowser, previewOf, sourceLanguage } from './preview.ts'
+import { drawsAsPage, opensInBrowser, previewOf, sourceLanguage } from './preview.ts'
 import {
   addVersion,
   artifactsIn,
@@ -80,6 +81,8 @@ const changedAt = (entry: Entry) => (isFile(entry) ? entry.changedAt : latest(en
 const entriesIn = (host: ExtensionHost, spaceId: string): Entry[] =>
   [...artifactsIn(host, spaceId), ...filesIn(host, spaceId)].sort((a, b) => changedAt(b).localeCompare(changedAt(a)) || a.title.localeCompare(b.title))
 
+// The popup a page expands into, filling the window.
+const PAGE = 'page'
 const keyOf = (artifact: Pick<Entry, 'spaceId' | 'slug'>) => `${artifact.spaceId}/${artifact.slug}`
 // A list row renamed in place: { key, text }.
 const RENAME_ROW = 'rename-row'
@@ -105,14 +108,18 @@ const PLACEHOLDER: Partial<Record<ArtifactType, string>> = {
 
 export const toolDescription = {
   create:
-    'Shows the user something in Kothar’s Artifacts panel beside the chat: a web page or small app, a React ' +
-    'component, an SVG, a diagram or a document. Use it only when the user asks for an artifact (or for a page, app or ' +
-    'diagram they can open), unless your instructions say Artifacts may be made when useful. Otherwise answer in the ' +
-    'chat, and put code for a coding task in files. One artifact per thing; change it later with update_artifact (old ' +
-    'versions are kept). type: html (a whole page; inline all CSS and JS), react (one component file whose default export is the ' +
-    'app; it can import react, recharts for charts and lucide-react for icons, nothing else; Tailwind classes work), svg, mermaid (the diagram source alone), markdown, ' +
-    'csv (a table of data, its first row the headers; tabs work too), or code (with language). It runs offline in a sandbox: no fetch or other network, and no external scripts, styles, ' +
-    'images or fonts (use inline SVG or data: URLs). Returns its name.',
+    'Shows the user something in Kothar’s Artifacts panel beside the chat: by default an interactive web page, else a ' +
+    'React component, an SVG, a diagram or a document. Use it only when the user asks for an artifact (or for a page, ' +
+    'app or diagram they can open), unless your instructions say Artifacts may be made when useful. Otherwise answer in ' +
+    'the chat, and put code for a coding task in files. One artifact per thing; change it later with update_artifact ' +
+    '(old versions are kept). type: html is the default: one self-contained page the user can click, scroll and type ' +
+    'in (controls, tabs, sliders, worked examples), with all CSS and JS inline; the user can expand it to fill the ' +
+    'window or open it in a browser. Pick another type only when it clearly fits better: react (one component file ' +
+    'whose default export is the app; it can import react, recharts for charts and lucide-react for icons, nothing ' +
+    'else; Tailwind classes work), svg (a still picture), mermaid (a plain diagram: its source alone), markdown (a ' +
+    'document to read), csv (a table of data, its first row the headers; tabs work too), or code (a file to keep, with ' +
+    'language). It runs offline in a sandbox: no fetch or other network, and no external scripts, styles, images or ' +
+    'fonts (use inline SVG or data: URLs). Returns its name.',
   update:
     'Saves a new version of an artifact in this space, by name (or title); the earlier ones stay. For a small change ' +
     'send edits: exact replacements { old, new }, each old text appearing once in the latest version. Otherwise send ' +
@@ -123,6 +130,8 @@ export const toolDescription = {
 }
 
 // The Make artifacts setting: only when the user asks (the default), or whenever one would be useful (as before).
+// The instructions stay as they were, byte for byte (the Inspector's prompt defaults); which type to make, an
+// interactive html page by default, is in create_artifact's description, which every chat with the tool reads.
 export const MAKE = { asked: 'asked', useful: 'useful' } as const
 
 export const INSTRUCTIONS = {
@@ -184,6 +193,13 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     if (!state) libraries.set(chatId, (state = { ...fresh(), ...(spaceOf(host, chatId) && { space: spaceOf(host, chatId)!.id }) }))
     return state
   }
+  // What each chat's expanded page shows (the page popup): an artifact at a version.
+  const pages = new Map<string, ViewState>()
+  const pageOf = (chatId: string) => {
+    let state = pages.get(chatId)
+    if (!state) pages.set(chatId, (state = fresh()))
+    return state
+  }
   // Errors pages reported, by artifact and version, and the ones sent back to an agent to fix.
   const errors = new Map<string, string>()
   const sent = new Set<string>()
@@ -215,8 +231,25 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     host.note(chatId, text, {
       panel: 'library',
       action: { name: 'show', value: { space: artifact.spaceId, slug: artifact.slug, version: latest(artifact).n } },
-      card: { title: artifact.title, badge: badgeOf(artifact), detail: `v${latest(artifact).n}` },
+      card: {
+        title: artifact.title,
+        badge: badgeOf(artifact),
+        detail: `v${latest(artifact).n}`,
+        ...(drawsAsPage(artifact) && { buttons: cardButtons(artifact, { space: artifact.spaceId, slug: artifact.slug, version: latest(artifact).n }) }),
+      },
     })
+
+  // A page's Expand (the page popup, filling the window) and Open in browser, as icon buttons: in an artifact's header,
+  // and on its card in the chat.
+  type At = { space: string; slug: string; version: number }
+  const pageButtons = (artifact: Artifact, at: At): ExtensionView[] => [
+    ...(drawsAsPage(artifact) ? [{ type: 'button', label: 'Expand', icon: 'maximize', action: { name: 'expand', value: at }, popup: PAGE } as ExtensionView] : []),
+    ...(opensInBrowser(artifact) ? [{ type: 'button', label: 'Open in browser', icon: 'external', action: { name: 'browser', value: at } } as ExtensionView] : []),
+  ]
+  const cardButtons = (artifact: Artifact, at: At): ExtensionNoteCardButton[] => [
+    { label: 'Expand', icon: 'maximize', panel: PAGE, action: { name: 'expand', value: at } },
+    ...(opensInBrowser(artifact) ? [{ label: 'Open in browser', icon: 'external', panel: PAGE, open: false, action: { name: 'browser', value: at } }] : []),
+  ]
 
   const badgeOf = (artifact: Entry) =>
     isFile(artifact) ? artifact.kind : artifact.type === 'code' && artifact.language ? artifact.language : TYPE_LABEL[artifact.type]
@@ -372,7 +405,10 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     ]
     const tabs: ExtensionView[] =
       tabOptions.length > 1 ? [{ type: 'segmented', label: 'Show', value: tab, action: 'tab', options: tabOptions }] : []
+    // Expand and Open in browser, as icons first in the row: what a page is opened for most, one click away.
+    const at = { space: artifact.spaceId, slug: artifact.slug, version: shown.n }
     const actions: ExtensionView[] = [
+      ...pageButtons(artifact, at),
       ...(beside
         ? [
             {
@@ -683,6 +719,31 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     return { type: 'split', side, main }
   }
 
+  // The page popup: the artifact's title and version on one line, Open in browser at its end, then the page, filling
+  // the rest of the window.
+  const pageView = (host: ExtensionHost, state: ViewState | undefined): ExtensionView => {
+    const found = state?.open && host.chat(state.open.space) ? entriesIn(host, state.open.space).find((a) => a.slug === state.open!.slug) : undefined
+    if (!found || isFile(found) || !drawsAsPage(found)) return { type: 'empty', text: 'This artifact is gone.' }
+    const shown = found.versions.find((v) => v.n === state!.version) ?? latest(found)
+    const at = { space: found.spaceId, slug: found.slug, version: shown.n }
+    const browser = opensInBrowser(found) ? [{ type: 'button', label: 'Open in browser', icon: 'external', action: { name: 'browser', value: at } } as ExtensionView] : []
+    return {
+      type: 'stack',
+      gap: 'tight',
+      children: [
+        {
+          type: 'row',
+          justify: 'between',
+          children: [
+            { type: 'row', children: [{ type: 'heading', text: found.title }, ...(found.versions.length > 1 ? [{ type: 'text', text: `v${shown.n}`, small: true, tone: 'muted' } as ExtensionView] : [])] },
+            { type: 'row', children: browser },
+          ],
+        },
+        previewOf(found, contentOf(found, shown.n), { web: host.spaceValues(found.spaceId).web === true, errors: `error:${keyOf(found)}@${shown.n}` }),
+      ],
+    }
+  }
+
   // The chat the Fix goes to: the one that made that version, if it's still there; else the space.
   const fixerOf = (host: ExtensionHost, artifact: Artifact, version: ArtifactVersion) => {
     const maker = version.chatId === undefined ? undefined : host.chat(version.chatId)
@@ -808,12 +869,21 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         return true
       }
       case 'browser': {
-        // An artifact's version in the browser, or a file in the default app for its kind.
-        const open = entry()
-        const path = isFile(open) ? open.path : pathOf(open, shownOf(open, state.version)?.n ?? latest(open).n)
+        // An artifact's version in the browser, or a file in the default app for its kind: the one the action names
+        // (a header's or a card's button), else the one open.
+        const given = action.value === undefined ? undefined : (action.value as { version?: unknown })
+        const open = given ? named(host, given) : entry()
+        const version = given ? given.version : state.version
+        const path = isFile(open) ? open.path : pathOf(open, shownOf(open, version)?.n ?? latest(open).n)
         const [command, args] = openerFor(platform, path)
         const { code, stderr } = await host.run(command, args, { timeoutMs: 10_000 })
         if (code !== 0) throw new Error(`Couldn’t open it${isFile(open) ? '' : ' in a browser'}${stderr.trim() ? `: ${stderr.trim()}` : ''}`)
+        return true
+      }
+      case 'expand': {
+        // The page popup opens on this artifact at this version (the button opens the popup itself).
+        const artifact = named(host, action.value)
+        openIn(pageOf(chat.id), artifact, ((action.value ?? {}) as { version?: unknown }).version)
         return true
       }
       case 'delete': {
@@ -1055,6 +1125,19 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           if (!(await act(host, chat, library, action))) throw new Error(`Unknown action "${action.name}"`)
         },
       },
+      {
+        // One page expanded to fill the window, to use at full size: from Expand on an artifact or its card. Nothing
+        // but the page and a line naming it; Esc closes it.
+        id: PAGE,
+        title: 'Artifact',
+        icon: 'layers',
+        placement: 'popup',
+        size: 'full',
+        render: (_chat, { host }) => pageView(host, pages.get(_chat.id)),
+        async onAction(action: ExtensionAction, chat, { host }) {
+          if (!(await act(host, chat, pageOf(chat.id), action))) throw new Error(`Unknown action "${action.name}"`)
+        },
+      },
     ],
     // PDFs the turn's chat made in its space (files.ts); the lists draw again when one is added.
     async onTurnCompleted(turn: TurnSummary, { host }) {
@@ -1063,6 +1146,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     onChatRemoved(chat: ChatSummary) {
       docks.delete(chat.id)
       libraries.delete(chat.id)
+      pages.delete(chat.id)
     },
   }
 }
