@@ -4,6 +4,7 @@ import { listed, nodeOf, start } from './test-core.ts'
 
 const sortOf = (view: ExtensionView) => nodeOf(view, 'sort')!
 const labels = (view: ExtensionView) => nodeOf(view, 'list')!.items.map((i) => i.label)
+// real-time: spaces out created and changed times, which the sort reads
 const pause = () => new Promise((r) => setTimeout(r, 15))
 
 it('sorts the library’s folders and a folder’s artifacts by what’s picked, this space on top', async () => {

@@ -138,6 +138,7 @@ it('drops a deleted PDF, and Remove takes one off the list but leaves the file',
 it('searches and sorts PDFs with the artifacts', async () => {
   const { id, workDir, turn, tool, library } = await space()
   await tool(id, 'create_artifact', { title: 'Zebra', type: 'markdown', content: '# Z' })
+  // real-time: spaces out created and changed times, which the sort reads
   await new Promise((r) => setTimeout(r, 20))
   const path = join(workDir, 'apple.pdf')
   await turn(id, edit(path), () => write(path))
