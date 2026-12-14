@@ -562,3 +562,18 @@ it('expands a page to fill the window, at the version shown, from its header or 
   expect(nodeOf(view, 'actions')!.items.some((i) => 'label' in i && i.label === 'Expand')).toBe(false)
   expect(texts(await panel(app, { name: 'expand', value: { space: app, slug: 'notes' } }, 'page'))).toEqual(['This artifact is gone.'])
 })
+
+it('lists each artifact an agent made or updated on the turn’s changes line, opening the library at that version', async () => {
+  const { core, create, tool } = await start()
+  const app = create('App')
+  const linesOf = () => (core.chats().find((c) => c.id === app)?.entries ?? []).flatMap((e) => (e.type === 'turn.changes' ? [e.items] : []))
+  await tool(app, 'create_artifact', { title: 'Counter', type: 'react', content: COMPONENT })
+  await until(() => linesOf().length === 1)
+  await tool(app, 'update_artifact', { artifact: 'counter', edits: [{ old: 'useState(0)', new: 'useState(10)' }], change: 'Start at ten' })
+  await until(() => linesOf().length === 2)
+  const show = (version: number) => ({ name: 'show', value: { space: app, slug: 'counter', version } })
+  expect(linesOf()).toEqual([
+    [{ kind: 'artifact', label: 'Counter', detail: 'new', extension: 'artifacts', panel: 'library', action: show(1) }],
+    [{ kind: 'artifact', label: 'Counter', detail: 'v2', extension: 'artifacts', panel: 'library', action: show(2) }],
+  ])
+})

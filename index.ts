@@ -241,6 +241,19 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       },
     })
 
+  // An agent made or updated an artifact: it's listed on the turn's changes line too, beside its card, and opens the
+  // library on that version as the card does.
+  const changedFor = (host: ExtensionHost, chatId: string, artifact: Artifact) => {
+    const n = latest(artifact).n
+    host.changed?.(chatId, {
+      kind: 'artifact',
+      label: artifact.title,
+      detail: n === 1 ? 'new' : `v${n}`,
+      panel: 'library',
+      action: { name: 'show', value: { space: artifact.spaceId, slug: artifact.slug, version: n } },
+    })
+  }
+
   // A page's Expand (the page popup, filling the window) and Open in browser, as icon buttons: in an artifact's header,
   // and on its card in the chat.
   type At = { space: string; slug: string; version: number }
@@ -962,6 +975,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         run(input, { caller, host }) {
           const artifact = createArtifact(host, caller.id, input)
           noteFor(host, caller.id, artifact, artifact.description || 'Made an artifact')
+          changedFor(host, caller.id, artifact)
           showNext(host, caller.id, artifact)
           return listed(artifact)
         },
@@ -990,6 +1004,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         run(input, { caller, host }) {
           const artifact = updateArtifact(host, caller.id, input)
           noteFor(host, caller.id, artifact, latest(artifact).change || 'Updated it')
+          changedFor(host, caller.id, artifact)
           showNext(host, caller.id, artifact)
           return listed(artifact)
         },
