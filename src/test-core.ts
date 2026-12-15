@@ -7,7 +7,7 @@ import { startCore } from '@kothar/core/main'
 import type { Adapter, ClientMessage, CoreMessage, EngineEvent, SessionOptions } from '@kothar/core/shared'
 import { sandboxingMachine } from '@kothar/core/test-machine'
 import { until as waitUntil } from '@kothar/core/test-wait'
-import home from '../home/index.ts'
+import home from './test-home.ts'
 import { createArtifactsExtension } from './index.ts'
 
 
