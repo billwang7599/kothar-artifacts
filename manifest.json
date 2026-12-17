@@ -1,9 +1,9 @@
 {
   "id": "artifacts",
   "name": "Artifacts",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Kothar",
   "description": "What agents make for you to look at, use or keep: pages, small apps, React components, SVGs, diagrams and documents, kept per space with every version and run in a sandbox.",
   "api": 1,
-  "uses": ["events","files","instructions","memory","panels","readChats","run","sendMessages","settings","tools"]
+  "uses": ["chatFiles","events","files","instructions","panels","readChats","run","sendMessages","settings","tools"]
 }
