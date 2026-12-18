@@ -1,10 +1,15 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatDetail, ExtensionHost } from '@kothar/extension-api'
 
-// Artifacts as plain files in their space's chat folder, <garage>/chats/<space id>/artifacts/<slug>/: v1.<ext>,
-// v2.<ext>… (the extension says what the content is: .html, .jsx, .md, .svg, .mmd, .csv, or a code file's own) and
-// artifact.json (title, type, language, description, versions). Any of them opens outside Kothar.
+// Artifacts as plain files in their space's chat folder, <garage>/chats/<space id>/artifacts/<slug>/:
+// - <slug>.<ext>: the latest version, always the same file, overwritten in place by each change, so anything that has it
+//   open (a browser tab, after a reload) shows the newest without opening a new file;
+// - <slug>.v1.<ext>, <slug>.v2.<ext>…: each earlier version, saved under its own name just before it's replaced;
+// - artifact.json: title, type, language, description, versions, and layout.
+// The extension says what the content is: .html, .jsx, .md, .svg, .mmd, .csv, or a code file's own. Any of them opens
+// outside Kothar. Artifacts from before (v1.<ext>, v2.<ext>…, the latest a new file each time, no layout) move to these
+// names the first time they're read; nothing is copied or lost.
 
 export const TYPES = ['html', 'react', 'svg', 'mermaid', 'markdown', 'csv', 'code'] as const
 export type ArtifactType = (typeof TYPES)[number]
@@ -29,6 +34,7 @@ export type Artifact = {
   language?: string
   description: string
   createdAt: string
+  // Oldest first; the last is the latest, in the artifact's own file.
   versions: ArtifactVersion[]
   // The space it belongs to, and its folder.
   spaceId: string
@@ -37,6 +43,8 @@ export type Artifact = {
 
 const DIR = 'artifacts'
 const META = 'artifact.json'
+// artifact.json's layout once its files are named as above: the latest at one name, the earlier ones beside it.
+const LAYOUT = 'named'
 export const MAX_TITLE = 80
 export const MAX_DESCRIPTION = 200
 // An artifact is one self-contained thing; this keeps a runaway one from filling the disk or the panel.
@@ -102,8 +110,16 @@ export const extensionOf = (artifact: Pick<Artifact, 'type' | 'language'>) =>
 
 export const MIME: Record<string, string> = { html: 'text/html', svg: 'image/svg+xml', md: 'text/markdown', json: 'application/json', csv: 'text/csv' }
 
-export const fileOf = (artifact: Pick<Artifact, 'type' | 'language'>, version: number) => `v${version}.${extensionOf(artifact)}`
+type Shape = Pick<Artifact, 'slug' | 'type' | 'language' | 'versions'>
+/** The file the latest version is always in: <slug>.<ext>. */
+export const currentFile = (artifact: Pick<Artifact, 'slug' | 'type' | 'language'>) => `${artifact.slug}.${extensionOf(artifact)}`
+/** An earlier version's own file: <slug>.v<n>.<ext>. */
+export const versionFile = (artifact: Pick<Artifact, 'slug' | 'type' | 'language'>, version: number) => `${artifact.slug}.v${version}.${extensionOf(artifact)}`
+/** A version's file: the artifact's own file for the latest, else that version's. */
+export const fileOf = (artifact: Shape, version: number) => (version === latest(artifact).n ? currentFile(artifact) : versionFile(artifact, version))
 export const pathOf = (artifact: Artifact, version = latest(artifact).n) => join(artifact.dir, fileOf(artifact, version))
+// Where a version was before the layout: v<n>.<ext>.
+const legacyFile = (artifact: Pick<Artifact, 'type' | 'language'>, version: number) => `v${version}.${extensionOf(artifact)}`
 
 /** A chat's space: the top of its chain (workers share their space's artifacts). A chat that keeps no context (Home) has none. */
 export function spaceOf(host: ExtensionHost, chatId: string): ChatDetail | undefined {
@@ -122,33 +138,59 @@ const rootOf = (host: ExtensionHost, spaceId: string) => join(host.chatStorage(s
 
 const typeOf = (value: unknown): ArtifactType | undefined => (TYPES.includes(value as ArtifactType) ? (value as ArtifactType) : undefined)
 
-function readMeta(dir: string, slug: string, spaceId: string): Artifact | undefined {
+// Moves an artifact from before the layout to it: the earlier versions to their own names first, then the latest to the
+// artifact's own file. A file is moved only while it's there and its new name is free, so a move cut off halfway picks
+// up where it stopped and never puts one version over another (even for a slug such as v1, whose own file is v1.html).
+function moveToLayout(dir: string, artifact: Shape) {
+  const newest = latest(artifact).n
+  const order = [...artifact.versions.filter((v) => v.n !== newest), latest(artifact)]
+  for (const { n } of order) {
+    const from = join(dir, legacyFile(artifact, n))
+    const to = join(dir, fileOf(artifact, n))
+    if (from !== to && existsSync(from) && !existsSync(to)) renameSync(from, to)
+  }
+}
+
+function readMeta(host: ExtensionHost, root: string, slug: string, spaceId: string): Artifact | undefined {
+  const dir = join(root, slug)
   try {
-    const meta = JSON.parse(readFileSync(join(dir, META), 'utf8')) as Partial<Artifact>
+    const meta = JSON.parse(readFileSync(join(dir, META), 'utf8')) as Partial<Artifact> & { layout?: unknown }
     // Artifacts from before types were all HTML pages (with a kind, such as chart, that's no longer shown).
     const type = typeOf(meta.type) ?? 'html'
     const language = type === 'code' && typeof meta.language === 'string' ? meta.language : undefined
-    const shape = { type, ...(language && { language }) }
-    const versions = (Array.isArray(meta.versions) ? meta.versions : []).filter(
-      (v): v is ArtifactVersion => typeof v?.n === 'number' && existsSync(join(dir, fileOf(shape, v.n))),
-    )
-    if (!versions.length) return undefined
-    return {
-      slug,
-      title: oneLine(meta.title) || slug,
+    const kind = { type, ...(language && { language }) }
+    const moving = meta.layout !== LAYOUT
+    const saved = (Array.isArray(meta.versions) ? meta.versions : []).filter((v): v is ArtifactVersion => typeof v?.n === 'number')
+    // Before the layout, a version whose file was gone was left out, and the latest was the last one there: still so. A
+    // file already moved by a move cut off halfway counts as there.
+    const last = Math.max(...saved.map((v) => v.n))
+    const there = (n: number) =>
+      [legacyFile(kind, n), versionFile({ slug, ...kind }, n), ...(n === last ? [currentFile({ slug, ...kind })] : [])].some((f) => existsSync(join(dir, f)))
+    const listed = saved.filter((v) => !moving || there(v.n)).sort((a, b) => a.n - b.n)
+    if (!listed.length) return undefined
+    const shape = { slug, ...kind, versions: listed }
+    const artifact: Artifact = {
       ...shape,
+      title: oneLine(meta.title) || slug,
       description: oneLine(meta.description),
-      createdAt: String(meta.createdAt ?? versions[0]!.at),
-      versions: versions.sort((a, b) => a.n - b.n),
+      createdAt: String(meta.createdAt ?? listed[0]!.at),
       spaceId,
       dir,
     }
+    if (moving) {
+      moveToLayout(dir, shape)
+      writeMeta(host, artifact)
+    }
+    const versions = listed.filter((v) => existsSync(join(dir, fileOf(shape, v.n))))
+    // The latest's file is missing: nothing to show as it, so it isn't listed (as before, when no file was there).
+    if (!versions.length || versions.at(-1) !== listed.at(-1)) return undefined
+    return { ...artifact, versions }
   } catch {
     return undefined
   }
 }
 
-export const latest = (artifact: Artifact) => artifact.versions.at(-1)!
+export const latest = (artifact: Pick<Artifact, 'versions'>) => artifact.versions.at(-1)!
 
 /** A space's artifacts, the latest changed first. */
 export function artifactsIn(host: ExtensionHost, spaceId: string): Artifact[] {
@@ -156,15 +198,15 @@ export function artifactsIn(host: ExtensionHost, spaceId: string): Artifact[] {
   if (!existsSync(root)) return []
   return readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-    .flatMap((entry) => readMeta(join(root, entry.name), entry.name, spaceId) ?? [])
+    .flatMap((entry) => readMeta(host, root, entry.name, spaceId) ?? [])
     .sort((a, b) => latest(b).at.localeCompare(latest(a).at) || a.title.localeCompare(b.title))
 }
 
 export const contentOf = (artifact: Artifact, version = latest(artifact).n) => readFileSync(pathOf(artifact, version), 'utf8')
 
-const writeMeta = (host: ExtensionHost, artifact: Artifact) => {
+function writeMeta(host: ExtensionHost, artifact: Artifact) {
   const { title, type, language, description, createdAt, versions } = artifact
-  const meta = { title, type, ...(language && { language }), description, createdAt, versions }
+  const meta = { title, type, ...(language && { language }), description, createdAt, versions, layout: LAYOUT }
   host.chatStorage(artifact.spaceId).write(`${DIR}/${artifact.slug}/${META}`, `${JSON.stringify(meta, null, 2)}\n`)
 }
 
@@ -206,8 +248,18 @@ export function createArtifact(host: ExtensionHost, chatId: string, input: Creat
   const type = input.type === undefined ? 'html' : typeOf(oneLine(input.type).toLowerCase())
   if (!type) throw new Error(`An artifact's type is one of ${TYPES.join(', ')}`)
   const language = type === 'code' ? oneLine(input.language).toLowerCase().slice(0, 30) || 'text' : undefined
-  // Two artifacts may share a title; each gets a folder of its own.
-  const taken = new Set(artifactsIn(host, space.id).map((a) => a.slug))
+  // A second artifact with the same title is nearly always a new version of the first made the wrong way, which leaves
+  // the user opening a new artifact for each one: it's refused, naming update_artifact. (A rename can still give two
+  // the same title; each has a folder of its own.)
+  const existing = artifactsIn(host, space.id)
+  const same = existing.find((a) => a.title.toLowerCase() === title.toLowerCase())
+  if (same) {
+    throw new Error(
+      `This space already has an artifact titled "${same.title}" (${same.slug}). For a new version of it, use update_artifact ` +
+        'with that name: it keeps the same name and file, and the old version is kept. For a different artifact, give it a different title.',
+    )
+  }
+  const taken = new Set(existing.map((a) => a.slug))
   const root = rootOf(host, space.id)
   const base = slugOf(title) || 'artifact'
   let slug = base
@@ -224,7 +276,7 @@ export function createArtifact(host: ExtensionHost, chatId: string, input: Creat
     spaceId: space.id,
     dir: join(root, slug),
   }
-  host.chatStorage(space.id).write(`${DIR}/${slug}/${fileOf(artifact, 1)}`, content)
+  host.chatStorage(space.id).write(`${DIR}/${slug}/${currentFile(artifact)}`, content)
   writeMeta(host, artifact)
   return artifact
 }
@@ -247,7 +299,10 @@ export function applyEdits(content: string, edits: unknown): string {
   }, content)
 }
 
-/** Saves content as the artifact's next version. */
+/**
+ * Saves content as the artifact's next version, in the artifact's own file: the version it replaces is saved first under
+ * its own name (<slug>.v<n>.<ext>), then the file is overwritten in place, so wherever it's open it shows the new one.
+ */
 export function addVersion(
   host: ExtensionHost,
   artifact: Artifact,
@@ -256,9 +311,12 @@ export function addVersion(
   now = new Date(),
 ): Artifact {
   const checked = checkContent(content)
-  const n = latest(artifact).n + 1
+  const previous = latest(artifact).n
+  const n = previous + 1
   const change = oneLine(version.change).slice(0, MAX_DESCRIPTION)
-  host.chatStorage(artifact.spaceId).write(`${DIR}/${artifact.slug}/${fileOf(artifact, n)}`, checked)
+  const storage = host.chatStorage(artifact.spaceId)
+  storage.write(`${DIR}/${artifact.slug}/${versionFile(artifact, previous)}`, contentOf(artifact, previous))
+  storage.write(`${DIR}/${artifact.slug}/${currentFile(artifact)}`, checked)
   const entry: ArtifactVersion = {
     n,
     at: now.toISOString(),

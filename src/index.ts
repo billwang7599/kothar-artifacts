@@ -39,7 +39,8 @@ import {
 
 // What agents make for the user to look at, use or keep, as Claude's artifacts are: web pages and small apps, React
 // components, SVGs, Mermaid diagrams, Markdown documents and code files. Notes are the user's own documents; artifacts
-// are what agents build. Every change is a new version, the old ones kept. A space's show in a panel docked beside the
+// are what agents build. Every change is a new version, saved in the artifact's own file in place (the one it was
+// replaced keeps its own name beside it), so the panel, an expanded page and a browser tab all show the newest. A space's show in a panel docked beside the
 // chat, which opens by itself when an agent makes or changes one, and as a card in the transcript. The library, a popup
 // (⌘⇧A, the Artifacts launcher, or a card), opens on the chat's space (a card's: its artifact) and lists any space's. Pages draw in Kothar's sandboxed
 // frame: scripts run, but nothing reaches Kothar, its token or the network. Everything is local: no links to share.
@@ -113,8 +114,8 @@ export const toolDescription = {
     'Shows the user something in Kothar’s Artifacts panel beside the chat: by default an interactive web page, else a ' +
     'React component, an SVG, a diagram or a document. Use it only when the user asks for an artifact (or for a page, ' +
     'app or diagram they can open), unless your instructions say Artifacts may be made when useful. Otherwise answer in ' +
-    'the chat, and put code for a coding task in files. One artifact per thing; change it later with update_artifact ' +
-    '(old versions are kept). type: html is the default: one self-contained page the user can click, scroll and type ' +
+    'the chat, and put code for a coding task in files. One artifact per thing: for a new version of one you already ' +
+    'made, call update_artifact, never create_artifact again (a second artifact with the same title is refused). type: html is the default: one self-contained page the user can click, scroll and type ' +
     'in (controls, tabs, sliders, worked examples), with all CSS and JS inline; the user can expand it to fill the ' +
     'window or open it in a browser. Pick another type only when it clearly fits better: react (one component file ' +
     'whose default export is the app; it can import react, recharts for charts and lucide-react for icons, nothing ' +
@@ -123,7 +124,9 @@ export const toolDescription = {
     'language). It runs offline in a sandbox: no fetch or other network, and no external scripts, styles, images or ' +
     'fonts (use inline SVG or data: URLs). Returns its name.',
   update:
-    'Saves a new version of an artifact in this space, by name (or title); the earlier ones stay. For a small change ' +
+    'Saves a new version of an artifact in this space, by name (or title). It keeps the same name and file, so wherever ' +
+    'the user has it open shows the new version; the earlier one is kept under its own name. Use this, not ' +
+    'create_artifact, for any new version of the same thing. For a small change ' +
     'send edits: exact replacements { old, new }, each old text appearing once in the latest version. Otherwise send ' +
     'the whole new content. change: one short line on what changed. Use it only when the user asks to change an ' +
     'artifact, or for one you were asked to make.',
@@ -237,7 +240,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         title: artifact.title,
         badge: badgeOf(artifact),
         detail: `v${latest(artifact).n}`,
-        ...(drawsAsPage(artifact) && { buttons: cardButtons(artifact, { space: artifact.spaceId, slug: artifact.slug, version: latest(artifact).n }) }),
+        ...(drawsAsPage(artifact) && { buttons: cardButtons(artifact, { space: artifact.spaceId, slug: artifact.slug }) }),
       },
     })
 
@@ -255,13 +258,14 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
   }
 
   // A page's Expand (the page popup, filling the window) and Open in browser, as icon buttons: in an artifact's header,
-  // and on its card in the chat.
+  // and on its card in the chat. A card's open the artifact as it is now, whichever version the card was made for, so an
+  // older card never opens a stale page; the card itself still opens the library at its version.
   type At = { space: string; slug: string; version: number }
   const pageButtons = (artifact: Artifact, at: At): ExtensionView[] => [
     ...(drawsAsPage(artifact) ? [{ type: 'button', label: 'Expand', icon: 'maximize', action: { name: 'expand', value: at }, popup: PAGE, keys: EXPAND_KEYS } as ExtensionView] : []),
     ...(opensInBrowser(artifact) ? [{ type: 'button', label: 'Open in browser', icon: 'external', action: { name: 'browser', value: at } } as ExtensionView] : []),
   ]
-  const cardButtons = (artifact: Artifact, at: At): ExtensionNoteCardButton[] => [
+  const cardButtons = (artifact: Artifact, at: Omit<At, 'version'>): ExtensionNoteCardButton[] => [
     { label: 'Expand', icon: 'maximize', panel: PAGE, action: { name: 'expand', value: at }, keys: EXPAND_KEYS },
     ...(opensInBrowser(artifact) ? [{ label: 'Open in browser', icon: 'external', panel: PAGE, open: false, action: { name: 'browser', value: at } }] : []),
   ]
@@ -461,7 +465,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
                       label: 'Restore this version',
                       variant: 'normal',
                       action: { name: 'restore', value: shown.n },
-                      hint: `Saves it as v${newest.n + 1}; v${newest.n} stays`,
+                      hint: `Makes it the latest again, as v${newest.n + 1}; v${newest.n} is kept`,
                     },
                   ],
                 },
