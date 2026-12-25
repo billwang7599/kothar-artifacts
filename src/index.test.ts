@@ -13,14 +13,14 @@ it('makes, updates, lists and reads artifacts of every type as plain files in th
   const made = await tool(app, 'create_artifact', { title: 'Counter', type: 'react', content: COMPONENT, description: 'Counts clicks' })
   expect(made.isError).toBe(false)
   const dir = join(garage, 'chats', app, 'artifacts', 'counter')
-  expect(readFileSync(join(dir, 'v1.jsx'), 'utf8')).toBe(COMPONENT)
+  expect(readFileSync(join(dir, 'counter.jsx'), 'utf8')).toBe(COMPONENT)
   expect(JSON.parse(readFileSync(join(dir, 'artifact.json'), 'utf8'))).toMatchObject({
     title: 'Counter',
     type: 'react',
     description: 'Counts clicks',
     versions: [{ n: 1, chatId: app }],
   })
-  expect(JSON.parse(made.text)).toMatchObject({ name: 'counter', type: 'react', version: 1, path: join(dir, 'v1.jsx') })
+  expect(JSON.parse(made.text)).toMatchObject({ name: 'counter', type: 'react', version: 1, path: join(dir, 'counter.jsx') })
 
   // Each type keeps its own file extension; a code file its language's.
   await tool(app, 'create_artifact', { title: 'Fib', type: 'code', language: 'Python', content: 'print(1)\n' })
@@ -29,7 +29,7 @@ it('makes, updates, lists and reads artifacts of every type as plain files in th
   await tool(app, 'create_artifact', { title: 'Logo', type: 'svg', content: '<svg/>' })
   await tool(app, 'create_artifact', { title: 'Page', type: 'html', content: PAGE })
   const root = join(garage, 'chats', app, 'artifacts')
-  for (const file of ['fib/v1.py', 'plan/v1.md', 'flow/v1.mmd', 'logo/v1.svg', 'page/v1.html']) expect(existsSync(join(root, file))).toBe(true)
+  for (const file of ['fib/fib.py', 'plan/plan.md', 'flow/flow.mmd', 'logo/logo.svg', 'page/page.html']) expect(existsSync(join(root, file))).toBe(true)
   expect(JSON.parse(readFileSync(join(root, 'fib', 'artifact.json'), 'utf8'))).toMatchObject({ type: 'code', language: 'python' })
 
   // Small changes as edits; the old version stays.
@@ -39,12 +39,12 @@ it('makes, updates, lists and reads artifacts of every type as plain files in th
     change: 'Start at ten',
   })
   expect(JSON.parse(edited.text)).toMatchObject({ name: 'counter', version: 2 })
-  expect(readFileSync(join(dir, 'v1.jsx'), 'utf8')).toBe(COMPONENT)
-  expect(readFileSync(join(dir, 'v2.jsx'), 'utf8')).toContain('useState(10)')
+  expect(readFileSync(join(dir, 'counter.v1.jsx'), 'utf8')).toBe(COMPONENT)
+  expect(readFileSync(join(dir, 'counter.jsx'), 'utf8')).toContain('useState(10)')
   expect(JSON.parse(readFileSync(join(dir, 'artifact.json'), 'utf8')).versions[1]).toMatchObject({ n: 2, change: 'Start at ten' })
   // Or whole; but not both, and not the same again.
   expect((await tool(app, 'update_artifact', { artifact: 'counter', content: 'x', edits: [] })).text).toContain('either content or edits')
-  expect((await tool(app, 'update_artifact', { artifact: 'counter', content: readFileSync(join(dir, 'v2.jsx'), 'utf8') })).text).toContain('nothing to save')
+  expect((await tool(app, 'update_artifact', { artifact: 'counter', content: readFileSync(join(dir, 'counter.jsx'), 'utf8') })).text).toContain('nothing to save')
   expect((await tool(app, 'update_artifact', { artifact: 'counter', edits: [{ old: 'nope', new: 'x' }] })).text).toContain('isn’t in the artifact')
 
   const list = JSON.parse((await tool(app, 'list_artifacts')).text) as { name: string; type: string; version: number }[]
@@ -143,8 +143,9 @@ it('puts a card in the chat that opens the artifact in the library popup, and sl
         detail: 'v1',
         // Expand opens the page popup; Open in browser only sends, to that popup's panel.
         buttons: [
-          { label: 'Expand', icon: 'maximize', panel: 'page', action: { name: 'expand', value: { space: app, slug: 'one', version: 1 } }, keys: 'Mod+Shift+F' },
-          { label: 'Open in browser', icon: 'external', panel: 'page', open: false, action: { name: 'browser', value: { space: app, slug: 'one', version: 1 } } },
+          // Both open the artifact as it is now, not the card's version, so an older card never opens a stale page.
+          { label: 'Expand', icon: 'maximize', panel: 'page', action: { name: 'expand', value: { space: app, slug: 'one' } }, keys: 'Mod+Shift+F' },
+          { label: 'Open in browser', icon: 'external', panel: 'page', open: false, action: { name: 'browser', value: { space: app, slug: 'one' } } },
         ],
       },
     }),
@@ -298,7 +299,10 @@ it('steps through versions, shows the code and what changed, restores one, and r
   view = await panel(app, { name: 'restore', value: 1 })
   expect(texts(view)).toContain('v3 of 3')
   const dir = join(garage, 'chats', app, 'artifacts', 'mock')
-  expect(readFileSync(join(dir, 'v3.html'), 'utf8')).toBe('<p>one</p>\n<p>same</p>')
+  // Restored in the artifact's own file; what was the latest is kept under its own name.
+  expect(readFileSync(join(dir, 'mock.html'), 'utf8')).toBe('<p>one</p>\n<p>same</p>')
+  expect(readFileSync(join(dir, 'mock.v2.html'), 'utf8')).toBe('<p>two</p>\n<p>same</p>')
+  expect(readFileSync(join(dir, 'mock.v1.html'), 'utf8')).toBe('<p>one</p>\n<p>same</p>')
   expect(JSON.parse(readFileSync(join(dir, 'artifact.json'), 'utf8')).versions[2]).toMatchObject({ n: 3, restored: 1 })
 
   // The space's switch lets its pages load from the web; the list shows it.
@@ -489,7 +493,8 @@ it('reads artifacts made before types as HTML pages', async () => {
   writeFileSync(join(dir, 'artifact.json'), JSON.stringify({ title: 'Old chart', kind: 'chart', description: '', createdAt: '2026-01-01T00:00:00.000Z', versions: [{ n: 1, at: '2026-01-01T00:00:00.000Z' }] }))
   expect(JSON.parse((await tool(app, 'list_artifacts')).text)).toEqual([expect.objectContaining({ name: 'old-chart', type: 'html', version: 1 })])
   await tool(app, 'update_artifact', { artifact: 'old-chart', content: '<p>new</p>' })
-  expect(readFileSync(join(dir, 'v2.html'), 'utf8')).toBe('<p>new</p>')
+  expect(readFileSync(join(dir, 'old-chart.html'), 'utf8')).toBe('<p>new</p>')
+  expect(readFileSync(join(dir, 'old-chart.v1.html'), 'utf8')).toBe('<p>old</p>')
   expect(JSON.parse(readFileSync(join(dir, 'artifact.json'), 'utf8'))).toMatchObject({ type: 'html' })
 })
 

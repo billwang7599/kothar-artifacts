@@ -66,5 +66,5 @@ it('keeps the file plain CSV on disk', async () => {
   const { create, tool, garage } = await start()
   const app = create('App')
   await tool(app, 'create_artifact', { title: 'Q3 sales', type: 'csv', content: 'region,revenue\nNorth,1200\n' })
-  expect(readFileSync(`${garage}/chats/${app}/artifacts/q3-sales/v1.csv`, 'utf8')).toBe('region,revenue\nNorth,1200\n')
+  expect(readFileSync(`${garage}/chats/${app}/artifacts/q3-sales/q3-sales.csv`, 'utf8')).toBe('region,revenue\nNorth,1200\n')
 })
