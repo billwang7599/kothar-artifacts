@@ -39,11 +39,13 @@ import {
 
 // What agents make for the user to look at, use or keep, as Claude's artifacts are: web pages and small apps, React
 // components, SVGs, Mermaid diagrams, Markdown documents and code files. Notes are the user's own documents; artifacts
-// are what agents build. Every change is a new version, saved in the artifact's own file in place (the one it was
-// replaced keeps its own name beside it), so the panel, an expanded page and a browser tab all show the newest. A space's show in a panel docked beside the
-// chat, which opens by itself when an agent makes or changes one, and as a card in the transcript. The library, a popup
-// (⌘⇧A, the Artifacts launcher, or a card), opens on the chat's space (a card's: its artifact) and lists any space's. Pages draw in Kothar's sandboxed
-// frame: scripts run, but nothing reaches Kothar, its token or the network. Everything is local: no links to share.
+// are what agents build. Every change is a new version, saved in place in the artifact's own file (the version it
+// replaced is kept beside it under a name of its own), so the panel, an expanded page and a browser tab all show the
+// newest. A space's show in a panel docked beside the chat, which opens by itself when an agent makes or changes one,
+// and as a card in the transcript. The library, a popup (⌘⇧A, the Artifacts launcher, or a card), opens on the chat's
+// space (a card's: its artifact) and lists any space's. Pages draw in Kothar's sandboxed frame: scripts run, but
+// nothing reaches Kothar, its token or the network, unless the space's web switch lets them load from https sites.
+// Everything is local: no links to share.
 // The same lists also hold the PDFs a space's agents made in its folders (files.ts): referenced where they are, never
 // copied, and shown in the window's PDF viewer.
 
