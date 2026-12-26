@@ -315,9 +315,9 @@ it('steps through versions, shows the code and what changed, restores one, and r
 
   // The open artifact's title renames in place: its heading says so, Rename in its Actions opens that field, and
   // there's no form. Saving sends the new title; an empty or unchanged one changes nothing.
-  expect(nodeOf(view, 'heading')).toMatchObject({ text: 'Mock', rename: 'rename' })
+  expect(nodeOf(view, 'heading')).toMatchObject({ text: 'Mock', rename: `rename@${app}/mock` })
   const actions = nodeOf(view, 'actions')!
-  expect(actions.items).toContainEqual({ label: 'Rename', rename: 'rename' })
+  expect(actions.items).toContainEqual({ label: 'Rename', rename: `rename@${app}/mock` })
   expect(nodes(view).some((n) => n.type === 'form' && n.fields.some((f) => f.name === 'title'))).toBe(false)
   view = await panel(app, { name: 'rename', value: ' Final mock ' })
   expect(nodeOf(view, 'heading')!.text).toBe('Final mock')

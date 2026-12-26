@@ -93,6 +93,9 @@ const keyOf = (artifact: Pick<Entry, 'spaceId' | 'slug'>) => `${artifact.spaceId
 const RENAME_ROW = 'rename-row'
 // The open artifact renamed in place from its heading: the new title.
 const RENAME_OPEN = 'rename'
+// An action on one artifact, whichever is open when it arrives: an agent that makes another one opens it, maybe just as
+// the user acts on this one.
+const onThis = (name: string, artifact: Pick<Entry, 'spaceId' | 'slug'>) => `${name}@${keyOf(artifact)}`
 const errorKey = (artifact: Artifact, n: number) => `${keyOf(artifact)}@${n}`
 const isOpen = (state: ViewState, artifact: Entry) => state.open !== undefined && keyOf(artifact) === `${state.open.space}/${state.open.slug}`
 
@@ -364,12 +367,12 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           ? [
               {
                 label: 'Open in browser',
-                action: { name: 'browser' },
+                action: { name: onThis('browser', artifact) },
                 hint: 'There it can reach the web',
               },
             ]
           : []),
-        { label: 'Rename', rename: RENAME_OPEN },
+        { label: 'Rename', rename: onThis(RENAME_OPEN, artifact) },
         { type: 'divider' as const },
         {
           label: 'Delete',
@@ -393,14 +396,14 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
             {
               type: 'row',
               children: [
-                { type: 'button', label: '‹', variant: 'ghost', disabled: index === 0, action: { name: 'version', value: shown.n - 1 }, hint: 'Earlier version' },
+                { type: 'button', label: '‹', variant: 'ghost', disabled: index === 0, action: { name: onThis('version', artifact), value: shown.n - 1 }, hint: 'Earlier version' },
                 { type: 'text', text: `v${shown.n} of ${newest.n}`, small: true, tone: 'muted', hint: versionHint(shown) },
                 {
                   type: 'button',
                   label: '›',
                   variant: 'ghost',
                   disabled: shown === newest,
-                  action: { name: 'version', value: artifact.versions[index + 1]?.n ?? newest.n },
+                  action: { name: onThis('version', artifact), value: artifact.versions[index + 1]?.n ?? newest.n },
                   hint: 'Later version',
                 },
               ],
@@ -416,7 +419,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           type: 'row',
           justify: 'between',
           // Renamed in place: F2 or a double-click on it, or Rename in its Actions.
-          children: [{ type: 'heading', text: artifact.title, rename: RENAME_OPEN }, ...pager],
+          children: [{ type: 'heading', text: artifact.title, rename: onThis(RENAME_OPEN, artifact) }, ...pager],
         },
         ...(artifact.description ? [{ type: 'text', text: artifact.description, small: true, tone: 'muted' } as ExtensionView] : []),
       ],
@@ -461,12 +464,12 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
                 {
                   type: 'row',
                   children: [
-                    { type: 'button', label: 'Latest', variant: 'ghost', action: { name: 'version', value: newest.n } },
+                    { type: 'button', label: 'Latest', variant: 'ghost', action: { name: onThis('version', artifact), value: newest.n } },
                     {
                       type: 'button',
                       label: 'Restore this version',
                       variant: 'normal',
-                      action: { name: 'restore', value: shown.n },
+                      action: { name: onThis('restore', artifact), value: shown.n },
                       hint: `Makes it the latest again, as v${newest.n + 1}; v${newest.n} is kept`,
                     },
                   ],
@@ -494,11 +497,11 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
                           type: 'button',
                           label: 'Fix',
                           variant: 'primary',
-                          action: { name: 'fix', value: shown.n },
+                          action: { name: onThis('fix', artifact), value: shown.n },
                           hint: 'Sends the error to its agent',
                         } as ExtensionView,
                       ]),
-                  { type: 'button', label: 'Dismiss', variant: 'ghost', action: { name: 'dismiss', value: shown.n } },
+                  { type: 'button', label: 'Dismiss', variant: 'ghost', action: { name: onThis('dismiss', artifact), value: shown.n } },
                 ],
               },
             ],
@@ -542,7 +545,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
               hint: `Goes to ${host.chat(askTo(host, chat, artifact, shown))?.name ?? 'its chat'}`,
             },
           ],
-          submit: { label: 'Ask', action: 'ask' },
+          submit: { label: 'Ask', action: onThis('ask', artifact) },
         },
         ...(asked
           ? [{ type: 'text', text: `Sent to ${host.chat(asked.to)?.name ?? 'its chat'}. The new version opens here when it's saved.`, small: true, tone: 'muted' } as ExtensionView]
@@ -613,7 +616,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
                       } as ExtensionView,
                     ]
                   : []),
-                { type: 'button', label: 'Open', variant: 'ghost', action: { name: 'browser' }, hint: 'In your default app' },
+                { type: 'button', label: 'Open', variant: 'ghost', action: { name: onThis('browser', file) }, hint: 'In your default app' },
               ],
             },
           ],
@@ -800,8 +803,14 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
   }
 
   // What an artifact's view does, in the dock or the library. True when the action was one of these.
-  const act = async (host: ExtensionHost, chat: ChatDetail, state: ViewState, action: ExtensionAction): Promise<boolean> => {
-    const entry = () => named(host, state.open)
+  const act = async (host: ExtensionHost, chat: ChatDetail, state: ViewState, sentAction: ExtensionAction): Promise<boolean> => {
+    // The artifact the action names (onThis), else the one open.
+    const at = sentAction.name.startsWith('error:') ? -1 : sentAction.name.indexOf('@')
+    const action: ExtensionAction = at < 0 ? sentAction : { ...sentAction, name: sentAction.name.slice(0, at) }
+    const [space, slug] = sentAction.name.slice(at + 1).split('/')
+    const entry = () => named(host, at < 0 ? state.open : { space, slug })
+    // The version the view shows, when it still shows that artifact.
+    const versionOf = (artifact: Entry) => (isOpen(state, artifact) ? state.version : undefined)
     const current = () => madeArtifact(entry())
     const shownOf = (artifact: Artifact, n: unknown) => artifact.versions.find((v) => v.n === Number(n))
     if (action.name.startsWith('error:')) {
@@ -825,7 +834,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       case 'version': {
         const artifact = current()
         const found = shownOf(artifact, action.value)
-        if (!found) return true
+        if (!found || !isOpen(state, artifact)) return true
         if (found === latest(artifact)) delete state.version
         else state.version = found.n
         return true
@@ -835,7 +844,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         const found = shownOf(artifact, action.value)
         if (!found) throw new Error('That version is gone')
         const restored = addVersion(host, artifact, contentOf(artifact, found.n), { restored: found.n })
-        delete state.version
+        if (isOpen(state, artifact)) delete state.version
         noteFor(host, artifact.spaceId, restored, `Restored v${found.n} as v${latest(restored).n}`)
         host.refresh()
         return true
@@ -881,7 +890,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         const words = String(((action.value ?? {}) as { change?: unknown }).change ?? '').trim()
         if (!words) throw Object.assign(new Error('Say what to change'), { field: 'change' })
         const newest = latest(artifact)
-        const shown = shownOf(artifact, state.version) ?? newest
+        const shown = shownOf(artifact, versionOf(artifact)) ?? newest
         const to = askTo(host, chat, artifact, shown)
         host.send(to, askMessage(artifact, shown.n, newest.n, words))
         state.asked = { key: keyOf(artifact), to, latest: newest.n, count: (state.asked?.count ?? 0) + 1 }
@@ -897,7 +906,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         // (a header's or a card's button), else the one open.
         const given = action.value === undefined ? undefined : (action.value as { version?: unknown })
         const open = given ? named(host, given) : entry()
-        const version = given ? given.version : state.version
+        const version = given ? given.version : versionOf(open)
         const path = isFile(open) ? open.path : pathOf(open, shownOf(open, version)?.n ?? latest(open).n)
         const [command, args] = openerFor(platform, path)
         const { code, stderr } = await host.run(command, args, { timeoutMs: 10_000 })
@@ -911,14 +920,14 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         return true
       }
       case 'delete': {
-        const [space, slug] = String(action.value ?? '').split('/')
-        const gone = named(host, { space, slug })
+        const [goneSpace, goneSlug] = String(action.value ?? '').split('/')
+        const gone = named(host, { space: goneSpace, slug: goneSlug })
         // A file leaves the list and stays on disk; an artifact goes with its files.
         if (isFile(gone)) hideFile(host, gone)
         else removeArtifact(gone)
         // Wherever it's open, it closes.
         for (const view of [...libraries.values(), ...docks.values()]) {
-          if (view.open?.space === space && view.open?.slug === slug) {
+          if (isOpen(view, gone)) {
             delete view.open
             delete view.version
           }
@@ -1139,7 +1148,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
               const artifact = named(host, action.value)
               if (!spaceOf(host, chat.id)) throw new Error('Artifacts open beside a chat in a space')
               const dock = dockOf(chat.id)
-              openIn(dock, artifact, library.version)
+              openIn(dock, artifact, isOpen(library, artifact) ? library.version : undefined)
               dock.tab = library.tab
               dock.list = false
               host.closePanel(chat.id, 'library')
