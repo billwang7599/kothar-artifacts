@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatDetail, ExtensionHost } from '@kothar/extension-api'
 
@@ -43,6 +43,8 @@ export type Artifact = {
 
 const DIR = 'artifacts'
 const META = 'artifact.json'
+// The content of a JSON artifact called "artifact", which before 1.1.1 went to META's own file and was lost.
+const CONTENT_BESIDE_META = 'artifact.content.json'
 // artifact.json's layout once its files are named as above: the latest at one name, the earlier ones beside it.
 const LAYOUT = 'named'
 export const MAX_TITLE = 80
@@ -53,13 +55,19 @@ const MAX_EDITS = 50
 
 export const oneLine = (text: unknown) => String(text ?? '').replace(/\s+/g, ' ').trim()
 
-export const slugOf = (title: string) =>
-  title
+/** A title as its folder and files have it: letters and digits of any script, dashes between. Latin letters lose their accents. */
+export const slugOf = (title: string) => {
+  const plain = title
     .toLowerCase()
     .normalize('NFKD')
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 60)
+  return [...plain].slice(0, MAX_SLUG).join('')
+}
+// In letters, whatever the script: the longest take four bytes each, and a disk's file names end at 255.
+const MAX_SLUG = 60
 
 // A code file's extension by its language; anything else is .txt.
 const CODE_EXTENSIONS: Record<string, string> = {
@@ -111,8 +119,11 @@ export const extensionOf = (artifact: Pick<Artifact, 'type' | 'language'>) =>
 export const MIME: Record<string, string> = { html: 'text/html', svg: 'image/svg+xml', md: 'text/markdown', json: 'application/json', csv: 'text/csv' }
 
 type Shape = Pick<Artifact, 'slug' | 'type' | 'language' | 'versions'>
-/** The file the latest version is always in: <slug>.<ext>. */
-export const currentFile = (artifact: Pick<Artifact, 'slug' | 'type' | 'language'>) => `${artifact.slug}.${extensionOf(artifact)}`
+/** The file the latest version is always in: <slug>.<ext>, but never the one its details are in. */
+export const currentFile = (artifact: Pick<Artifact, 'slug' | 'type' | 'language'>) => {
+  const file = `${artifact.slug}.${extensionOf(artifact)}`
+  return file === META ? CONTENT_BESIDE_META : file
+}
 /** An earlier version's own file: <slug>.v<n>.<ext>. */
 export const versionFile = (artifact: Pick<Artifact, 'slug' | 'type' | 'language'>, version: number) => `${artifact.slug}.v${version}.${extensionOf(artifact)}`
 /** A version's file: the artifact's own file for the latest, else that version's. */
@@ -151,6 +162,15 @@ function moveToLayout(dir: string, artifact: Shape) {
   }
 }
 
+// A JSON artifact called "artifact", saved before 1.1.1: its details went over its content. It still opens, with the content
+// where the layout's move left it, else with what its file has now.
+function recoverContent(dir: string, artifact: Shape) {
+  const to = join(dir, currentFile(artifact))
+  if (currentFile(artifact) !== CONTENT_BESIDE_META || existsSync(to)) return
+  const left = join(dir, legacyFile(artifact, latest(artifact).n))
+  copyFileSync(existsSync(left) ? left : join(dir, META), to)
+}
+
 function readMeta(host: ExtensionHost, root: string, slug: string, spaceId: string): Artifact | undefined {
   const dir = join(root, slug)
   try {
@@ -180,7 +200,7 @@ function readMeta(host: ExtensionHost, root: string, slug: string, spaceId: stri
     if (moving) {
       moveToLayout(dir, shape)
       writeMeta(host, artifact)
-    }
+    } else recoverContent(dir, shape)
     const versions = listed.filter((v) => existsSync(join(dir, fileOf(shape, v.n))))
     // The latest's file is missing: nothing to show as it, so it isn't listed (as before, when no file was there).
     if (!versions.length || versions.at(-1) !== listed.at(-1)) return undefined
