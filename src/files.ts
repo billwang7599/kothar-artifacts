@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, statSync, type Stats } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -58,6 +58,9 @@ function readSaved(host: ExtensionHost, spaceId: string): Saved {
     return { files: [], hidden: [] }
   }
 }
+
+// Every path the record has a say on: listed, or taken off the list.
+const pathsIn = (saved: Saved) => new Set([...saved.files.map((f) => f.path), ...saved.hidden])
 
 const writeSaved = (host: ExtensionHost, spaceId: string, saved: Saved) =>
   host.chatStorage(spaceId).write(RECORD, `${JSON.stringify(saved, null, 2)}\n`)
@@ -123,17 +126,25 @@ async function walk(root: string): Promise<string[]> {
   return found
 }
 
-// The files git has, unchanged, in a checkout, of the listed kinds: relative paths. Empty if git can't say.
-async function committed(host: ExtensionHost, checkout: string): Promise<Set<string>> {
+// The files git has, unchanged, in a checkout, of the listed kinds: relative paths. Nothing if git can't say.
+async function committed(host: ExtensionHost, checkout: string): Promise<Set<string> | undefined> {
   const specs = Object.keys(FILE_KINDS).map((ext) => `:(icase)*${ext}`)
-  const list = async (...flags: string[]) => {
-    const { code, stdout } = await host.run('git', ['-C', checkout, 'ls-files', '-z', ...flags, '--', ...specs], { timeoutMs: 15_000 }).catch(() => ({ code: 1, stdout: '' }))
-    return code === 0 ? stdout.split('\0').filter(Boolean) : []
-  }
-  const [tracked, modified] = await Promise.all([list(), list('-m')])
-  const changed = new Set(modified)
-  return new Set(tracked.filter((p) => !changed.has(p)))
+  // -t marks each: a file git has is listed, and a changed one again as C (and R when it's gone).
+  const { code, stdout } = await host
+    .run('git', ['-C', checkout, 'ls-files', '-t', '-c', '-m', '-z', '--', ...specs], { timeoutMs: 15_000 })
+    .catch(() => ({ code: 1, stdout: '' }))
+  if (code !== 0) return undefined
+  const has = new Set<string>()
+  const changed = new Set<string>()
+  for (const line of stdout.split('\0').filter(Boolean)) (/^[CR] /.test(line) ? changed : has).add(line.slice(2))
+  return new Set([...has].filter((p) => !changed.has(p)))
 }
+
+// The files git was found to have, by path, with the size and times they had then: git isn't asked about one again until
+// it changes, so a turn that made no PDF starts no git at all.
+const inGit = new Map<string, string>()
+const MAX_IN_GIT = 20_000
+const stampOf = (info: Stats) => `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`
 
 /**
  * After a turn of a chat in a space: adds the files of a listed kind that the turn named or that appeared in the
@@ -161,18 +172,28 @@ export async function noteTurnFiles(host: ExtensionHost, turn: Pick<TurnSummary,
   const since = Date.parse(space.createdAt)
   const roots = [...(workDir ? [workDir] : []), ...checkouts.filter((c) => !workDir || !within(c, workDir))]
   const scanned = (await Promise.all(roots.map(walk))).flat()
-  const gitCache = new Map<string, Promise<Set<string>>>()
+  const gitCache = new Map<string, ReturnType<typeof committed>>()
+  // Listed already, or taken off the list: nothing to find out.
+  const settled = pathsIn(readSaved(host, space.id))
   for (const path of scanned) {
-    if (fresh.has(path) || within(path, chatsDir)) continue
+    if (fresh.has(path) || settled.has(path) || within(path, chatsDir)) continue
+    let stamp
     try {
-      if ((await stat(path)).mtimeMs < since) continue
+      const info = await stat(path)
+      if (info.mtimeMs < since) continue
+      stamp = stampOf(info)
     } catch {
       continue
     }
+    if (inGit.get(path) === stamp) continue
     const checkout = checkouts.filter((c) => within(path, c)).sort((a, b) => b.length - a.length)[0]
     if (checkout) {
       if (!gitCache.has(checkout)) gitCache.set(checkout, committed(host, checkout))
-      if ((await gitCache.get(checkout)!).has(relative(checkout, path).split(sep).join('/'))) continue
+      if ((await gitCache.get(checkout)!)?.has(relative(checkout, path).split(sep).join('/'))) {
+        if (inGit.size >= MAX_IN_GIT) inGit.clear()
+        inGit.set(path, stamp)
+        continue
+      }
     }
     fresh.set(path, turn.chat.id)
   }
@@ -180,12 +201,11 @@ export async function noteTurnFiles(host: ExtensionHost, turn: Pick<TurnSummary,
 
   // Read again after the scan, so two turns ending together don't drop each other's.
   const saved = readSaved(host, space.id)
-  const known = new Set(saved.files.map((f) => f.path))
-  const hidden = new Set(saved.hidden)
+  const known = pathsIn(saved)
   const at = new Date().toISOString()
   let added = false
   for (const [path, chatId] of fresh) {
-    if (known.has(path) || hidden.has(path)) continue
+    if (known.has(path)) continue
     saved.files.push({ path, ...(chatId && { chatId }), at })
     added = true
   }
