@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { ExtensionView } from '@kothar/extension-api'
 import { askMessage } from './index.ts'
-import { nodeOf, start, texts, until } from './test-core.ts'
+import { button, nodeOf, start, texts, until } from './test-core.ts'
 
 const askForm = (view: ExtensionView) => {
   const form = nodeOf(view, 'form')
@@ -13,7 +13,7 @@ it('sends the user’s words to the chat it’s open in, naming the artifact and
   const app = create('App')
   await tool(app, 'create_artifact', { title: 'Sales chart', type: 'html', content: '<p>1</p>' })
   let view = await panel(app)
-  expect(askForm(view)?.submit).toEqual({ label: 'Ask', action: 'ask' })
+  expect(askForm(view)?.submit).toEqual({ label: 'Ask', action: `ask@${app}/sales-chart` })
   view = await panel(app, { name: 'ask', value: { change: 'Make it a bar chart' } })
   await until(() => sessions.at(-1)!.prompt?.includes('Change the artifact') === true)
   expect(sessions.at(-1)!.prompt).toContain('Change the artifact “Sales chart” (sales-chart, v1): Make it a bar chart\n\nSave it with update_artifact.')
@@ -39,7 +39,7 @@ it('refuses an empty ask under its field, sending nothing', async () => {
   await tool(app, 'create_artifact', { title: 'Sales chart', type: 'html', content: '<p>1</p>' })
   const prompts = sessions.length
   const seen = messages.length
-  handle({ type: 'extension.panel.action', chatId: app, extension: 'artifacts', panel: 'artifacts', action: { name: 'ask', value: { change: '   ' } } })
+  handle({ type: 'extension.panel.action', chatId: app, extension: 'artifacts', panel: 'artifacts', action: { name: `ask@${app}/sales-chart`, value: { change: '   ' } } })
   await until(() => messages.slice(seen).some((m) => m.type === 'extension.panel' && m.chatId === app))
   const shown = messages.slice(seen).findLast((m) => m.type === 'extension.panel' && m.chatId === app)
   const form = shown?.type === 'extension.panel' && shown.view ? askForm(shown.view) : undefined
@@ -64,4 +64,29 @@ it('sends from the library in another space’s chat to the chat that made the v
   await until(() => sessions.some((s) => s.prompt?.includes('Add a legend')))
   expect(sessions.find((s) => s.prompt?.includes('Add a legend'))!.options.cwd).toContain(app)
   expect(texts(view)).toContain('Sent to App. The new version opens here when it\'s saved.')
+})
+
+it('changes the artifact it was typed under, also when an agent has opened another one meanwhile', async () => {
+  const { create, tool, panel, sessions } = await start()
+  const app = create('App')
+  const read = async (artifact: string) => (await tool(app, 'read_artifact', { artifact })).text
+  await tool(app, 'create_artifact', { title: 'Mine', type: 'html', content: '<p>1</p>' })
+  await tool(app, 'update_artifact', { artifact: 'mine', content: '<p>2</p>' })
+  let view = await panel(app, { name: 'version', value: 1 })
+  const ask = askForm(view)!.submit.action
+  const restore = button(view, 'Restore this version')!.action
+  const rename = JSON.stringify(view).match(/"rename":"([^"]+)"/)![1]!
+  // Making one opens it.
+  await tool(app, 'create_artifact', { title: 'Other', type: 'html', content: '<p>other 1</p>' })
+  await tool(app, 'update_artifact', { artifact: 'other', content: '<p>other 2</p>' })
+  await panel(app, { name: ask, value: { change: 'Bigger' } })
+  await until(() => sessions.some((s) => s.prompt?.includes('Bigger')))
+  expect(sessions.find((s) => s.prompt?.includes('Bigger'))!.prompt).toContain('Change the artifact “Mine”')
+  await panel(app, restore)
+  await panel(app, { name: rename, value: 'Renamed' })
+  expect(await read('mine')).toMatch(/^Renamed .*v3 of 3\n\n<p>1<\/p>$/)
+  expect(await read('other')).toMatch(/^Other .*v2 of 2\n\n<p>other 2<\/p>$/)
+  // The other one stays open.
+  view = await panel(app)
+  expect(texts(view)).toContain('Other')
 })

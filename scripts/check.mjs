@@ -2,7 +2,7 @@
 // scripts/kothar.mjs): manifest.json is valid, main.mjs is one self-contained ES module under 5 MB whose default export is
 // the extension the manifest names, and it does nothing its manifest's "uses" doesn't list, whether through an
 // Extension field, a host call or Node's own APIs. Run after npm run build.
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { requireKothar } from './kothar.mjs'
@@ -10,7 +10,9 @@ import { requireKothar } from './kothar.mjs'
 const kothar = requireKothar()
 const core = (file) => import(pathToFileURL(join(kothar, 'packages/core/src', file)).href)
 const { checkExtensionManifest, MAX_EXTENSION_BYTES } = await core('catalog-check.ts')
-const { usesOf, nodeUsesOf, HOST_USES, FREE_HOST_CALLS } = await core('extensions.ts')
+// Kothar 0.6.1 keeps these in two files of their own; 0.6.0 has them all in extensions.ts.
+const split = existsSync(join(kothar, 'packages/core/src/extension-uses.ts'))
+const { usesOf, nodeUsesOf, HOST_USES, FREE_HOST_CALLS } = split ? { ...(await core('extension-uses.ts')), ...(await core('main-scan.ts')) } : await core('extensions.ts')
 
 const fail = (message) => {
   console.error(`FAIL ${message}`)
