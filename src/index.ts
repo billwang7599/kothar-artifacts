@@ -75,6 +75,8 @@ type ViewState = {
 type DockState = ViewState & { list: boolean }
 // picked: the user chose the open one, so a narrow library shows it rather than the list.
 type LibraryState = ViewState & { space?: string; picked?: boolean }
+// library: expanded from the library, so the page offers the way back to it.
+type PageState = ViewState & { library?: boolean }
 
 // What the lists hold: artifacts, and files the space made (a PDF), which have one version, the file as it is now.
 type Entry = Artifact | FileArtifact
@@ -87,6 +89,7 @@ const entriesIn = (host: ExtensionHost, spaceId: string): Entry[] =>
 // The popup a page expands into, filling the window, and the keys of Expand (⌘⇧F, Ctrl+Shift+F elsewhere): the
 // Actions entry's, the card's button's, and shown on the header's icon.
 const PAGE = 'page'
+const LIBRARY = 'library'
 export const EXPAND_KEYS = 'Mod+Shift+F'
 const keyOf = (artifact: Pick<Entry, 'spaceId' | 'slug'>) => `${artifact.spaceId}/${artifact.slug}`
 // A list row renamed in place: { key, text }.
@@ -108,11 +111,20 @@ export function plainError(error: string) {
 
 // Read when a session starts, so they can't follow the Make artifacts setting; they say only when asked, and the
 // instructions for When useful widen that (see INSTRUCTIONS).
-/** The Ask box's example request for kinds where a chart change would read oddly. */
-const PLACEHOLDER: Partial<Record<ArtifactType, string>> = {
-  markdown: 'Shorter, with a summary at the top',
-  csv: 'Add a total row and sort by revenue',
+/** The Ask box's example request: one that fits anything of its kind, whatever the artifact shows. */
+const PLACEHOLDER: Record<ArtifactType, string> = {
+  html: 'Make the text a little bigger',
+  react: 'Make the text a little bigger',
+  svg: 'Use softer colors',
+  mermaid: 'Lay it out from left to right',
+  markdown: 'Make it shorter, with a summary at the top',
+  csv: 'Sort it by the first column',
+  code: 'Say what to change',
 }
+
+// What the lists say before there's anything in them: what artifacts are, then how to get one.
+const WHAT = 'Artifacts are things agents make for you to use or keep: pages, small apps, charts, diagrams and documents.'
+const HOW = 'Ask in the chat, such as “Make an artifact that explains how this project works”, and it opens here.'
 
 export const toolDescription = {
   create:
@@ -204,7 +216,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     return state
   }
   // What each chat's expanded page shows (the page popup): an artifact at a version.
-  const pages = new Map<string, ViewState>()
+  const pages = new Map<string, PageState>()
   const pageOf = (chatId: string) => {
     let state = pages.get(chatId)
     if (!state) pages.set(chatId, (state = fresh()))
@@ -306,7 +318,9 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     const found = matching(host, [space], state.query)
     const empty = state.query.trim()
       ? 'Nothing matches.'
-      : 'No artifacts in this space yet. Ask an agent for a page, app, chart, diagram or document, and it opens here. PDFs its agents make show here too.'
+      : `No artifacts in this space yet. ${WHAT} ${HOW} PDFs its agents make show here too.`
+    // The internet switch is about artifacts, so it waits for the first one.
+    const web: ExtensionView[] = found.length || state.query.trim() ? [{ type: 'divider' }, webSwitch(space.name)] : []
     return {
       type: 'stack',
       gap: 'normal',
@@ -326,8 +340,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         },
         { type: 'search', key: space.id, value: state.query, placeholder: 'Search this space', action: 'search' },
         { type: 'list', label: 'Artifacts', items: found.map((a) => itemOf(a, state, isFile(a) ? host.time.ago(a.changedAt) : `v${latest(a).n} · ${host.time.ago(latest(a).at)}`)), empty, rename: RENAME_ROW },
-        { type: 'divider' },
-        webSwitch(space.name),
+        ...web,
       ],
     }
   }
@@ -541,7 +554,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
             {
               name: 'change',
               label: 'Ask for a change',
-              placeholder: PLACEHOLDER[artifact.type] ?? 'Make the chart a bar chart',
+              placeholder: PLACEHOLDER[artifact.type],
               hint: `Goes to ${host.chat(askTo(host, chat, artifact, shown))?.name ?? 'its chat'}`,
             },
           ],
@@ -690,8 +703,12 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         ...(s.id === own?.id && { badges: [{ text: 'This space', tone: 'muted' as const }] }),
         action: { name: 'space', value: s.id },
       }))
-    const web = own && library.space === own.id ? [{ type: 'divider' } as ExtensionView, webSwitch(own.name)] : []
     const none = found.length === 0 && !searching
+    // Nothing anywhere: the popup is one short text saying what goes here, with nothing to search, sort or switch.
+    if (none && !all.some((s) => entriesIn(host, s.id).length > 0)) {
+      return { type: 'empty', title: 'No artifacts yet', text: `${WHAT} ${own ? HOW : 'They’re made in spaces: ask in a space’s chat, such as “Make an artifact that explains how this project works”.'}` }
+    }
+    const web = own && library.space === own.id && !none ? [{ type: 'divider' } as ExtensionView, webSwitch(own.name)] : []
     const atTop = !library.space && !searching
     const side: ExtensionView = {
       type: 'stack',
@@ -730,34 +747,31 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     }
     if (artifact) return { type: 'split', side, main: entryView(host, chat, artifact, library, { beside: !!own }), open: library.picked === true }
     if (!none) return { type: 'split', side, main: { type: 'empty', text: 'Pick an artifact.' }, open: false }
-    const elsewhere = library.space !== undefined && all.some((s) => entriesIn(host, s.id).length > 0)
-    const main: ExtensionView = library.space
-      ? {
-          type: 'empty',
-          title: 'No artifacts in this space yet',
-          text: 'Ask an agent in this space for a page, app, chart, diagram or document.',
-          ...(elsewhere && { action: { type: 'button', label: 'Show all spaces', action: up } }),
-        }
-      : {
-          type: 'empty',
-          title: 'No artifacts yet',
-          text: 'Artifacts are made in spaces: ask an agent in one for a page, app, chart, diagram or document.',
-        }
+    // Only a space's own list gets here: at All, something would have been found.
+    const main: ExtensionView = {
+      type: 'empty',
+      title: 'No artifacts in this space yet',
+      text: `${WHAT} ${library.space === own?.id ? HOW : 'Ask for one in that space’s chat.'}`,
+      action: { type: 'button', label: 'Show all spaces', action: up },
+    }
     return { type: 'split', side, main }
   }
 
-  // The page popup: the artifact's title and version on one line, Open in browser at its end, then the page, filling
-  // the rest of the window.
-  const pageView = (host: ExtensionHost, state: ViewState | undefined): ExtensionView => {
+  // The page popup: the artifact's title and version on one line, after the way back to the library when it was expanded
+  // from there, and Open in browser at its end; then the page, filling the rest of the window.
+  const pageView = (host: ExtensionHost, state: PageState | undefined): ExtensionView => {
     const found = state?.open && host.chat(state.open.space) ? entriesIn(host, state.open.space).find((a) => a.slug === state.open!.slug) : undefined
     if (!found || isFile(found) || !drawsAsPage(found)) return { type: 'empty', text: 'This artifact is gone.' }
     const shown = found.versions.find((v) => v.n === state!.version) ?? latest(found)
     const at = { space: found.spaceId, slug: found.slug, version: shown.n }
     const browser = opensInBrowser(found) ? [{ type: 'button', label: 'Open in browser', icon: 'external', action: { name: 'browser', value: at } } as ExtensionView] : []
+    // Esc closes the page (Kothar's rule for popups); this opens the library again, as it was left.
+    const back = state!.library ? [{ type: 'button', label: '← Artifacts', variant: 'ghost', action: { name: 'back' }, popup: LIBRARY } as ExtensionView] : []
     return {
       type: 'stack',
       gap: 'tight',
       children: [
+        ...(back.length ? [{ type: 'row', children: back } as ExtensionView] : []),
         {
           type: 'row',
           justify: 'between',
@@ -916,7 +930,9 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       case 'expand': {
         // The page popup opens on this artifact at this version (the button opens the popup itself).
         const artifact = named(host, action.value)
-        openIn(pageOf(chat.id), artifact, ((action.value ?? {}) as { version?: unknown }).version)
+        const page = pageOf(chat.id)
+        openIn(page, artifact, ((action.value ?? {}) as { version?: unknown }).version)
+        page.library = libraries.get(chat.id) === state
         return true
       }
       case 'delete': {
@@ -1099,7 +1115,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       },
       {
         // The chat's space's artifacts, or any space's, in a popup over the chat: from the launcher or ⌘⇧A, in any chat.
-        id: 'library',
+        id: LIBRARY,
         title: 'Artifacts',
         icon: 'layers',
         placement: 'popup',
@@ -1162,7 +1178,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       },
       {
         // One page expanded to fill the window, to use at full size: from Expand on an artifact or its card. Nothing
-        // but the page and a line naming it; Esc closes it.
+        // but the page and a line naming it, and from the library the way back there; Esc closes it.
         id: PAGE,
         title: 'Artifact',
         icon: 'layers',
@@ -1170,6 +1186,8 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         size: 'full',
         render: (_chat, { host }) => pageView(host, pages.get(_chat.id)),
         async onAction(action: ExtensionAction, chat, { host }) {
+          // Its button opens the library itself (popup).
+          if (action.name === 'back') return
           if (!(await act(host, chat, pageOf(chat.id), action))) throw new Error(`Unknown action "${action.name}"`)
         },
       },

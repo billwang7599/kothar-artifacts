@@ -22,6 +22,22 @@ it('sends the user’s words to the chat it’s open in, naming the artifact and
   expect(askForm(view)?.key).toBe(`ask:${app}/sales-chart:1`)
 })
 
+it('suggests a change that fits the kind of artifact, never a chart for one that has none', async () => {
+  const { create, tool, panel } = await start()
+  const app = create('App')
+  const suggested = async (type: string, language?: string) => {
+    const made = await tool(app, 'create_artifact', { title: `A ${type}`, type, content: type === 'svg' ? '<svg/>' : 'a,b\n1,2\n', ...(language && { language }) })
+    expect(made.isError).toBe(false)
+    return askForm(await panel(app))!.fields[0]!.placeholder
+  }
+  expect(await suggested('code', 'python')).toBe('Say what to change')
+  for (const type of ['html', 'react', 'svg', 'mermaid', 'markdown', 'csv']) {
+    const words = await suggested(type)
+    expect(words, type).toBeTruthy()
+    expect(words, type).not.toMatch(/chart/i)
+  }
+})
+
 it('forgets the sent line once the new version is saved', async () => {
   const { create, tool, panel, handle } = await start()
   const app = create('App')

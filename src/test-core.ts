@@ -39,8 +39,20 @@ export async function start() {
       }
     },
   }
+  // How many finished turns the extension was told of, and is done with.
+  const artifacts = createArtifactsExtension()
+  const { onTurnCompleted } = artifacts
+  const turns = { heard: 0, done: 0 }
+  artifacts.onTurnCompleted = async (...args) => {
+    turns.heard++
+    try {
+      await onTurnCompleted!(...args)
+    } finally {
+      turns.done++
+    }
+  }
   const env = { KOTHAR_ENGINE: 'held', KOTHAR_GARAGE: garage, KOTHAR_WORK: join(garage, 'work'), KOTHAR_PORT: '0' }
-  const kothar = await startCore({ env, adapters: [held], extensions: [home, createArtifactsExtension()], machine: sandboxingMachine })
+  const kothar = await startCore({ env, adapters: [held], extensions: [home, artifacts], machine: sandboxingMachine })
   cleanups.push(async () => {
     await kothar.close(true)
     rmSync(garage, { recursive: true, force: true })
@@ -73,6 +85,7 @@ export async function start() {
   // would, such as writing a file, before it ends. Resolves once the chat is idle and extensions heard of it.
   const turn = async (chatId: string, events: EngineEvent[] = [], run?: () => void) => {
     const seen = sessions.length
+    const { heard } = turns
     handle({ type: 'chat.send', chatId, text: 'Go' })
     await until(() => sessions.length > seen && sessions.at(-1)!.prompt !== undefined)
     const session = sessions.at(-1)!
@@ -81,7 +94,7 @@ export async function start() {
     session.emit({ type: 'turn.completed' })
     await until(() => core.chats().find((c) => c.id === chatId)?.status === 'idle')
     // onTurnCompleted's look through the work folder is async.
-    await new Promise((r) => setTimeout(r, 150))
+    await until(() => turns.heard > heard && turns.done === turns.heard)
   }
   const views = (chatId: string) => messages.filter((m) => m.type === 'extension.panel' && m.chatId === chatId)
   const panel = async (chatId: string, action?: { name: string; value?: unknown }, id = 'artifacts'): Promise<ExtensionView> => {
@@ -110,7 +123,8 @@ export const nodeOf = <T extends ExtensionView['type']>(view: ExtensionView, typ
 // ⋯ menus and Actions lists alike: both hold menu entries.
 export const menus = (view: ExtensionView) => nodes(view).flatMap((n) => (n.type === 'menu' || n.type === 'actions' ? [n] : []))
 export const menuLabels = (view: ExtensionView) => menus(view).map((m) => m.items.flatMap((i) => ('label' in i ? [i.label] : [])))
-export const listed = (view: ExtensionView) => nodeOf(view, 'list')!.items.map((i) => i.label)
+// None when there's no list: with no artifacts anywhere, the library is one empty state.
+export const listed = (view: ExtensionView) => (nodeOf(view, 'list')?.items ?? []).map((i) => i.label)
 export const buttons = (view: ExtensionView) => nodes(view).flatMap((n) => (n.type === 'button' ? [n] : []))
 export const button = (view: ExtensionView, label: string) => buttons(view).find((b) => b.label === label)
 export const texts = (view: ExtensionView) => nodes(view).flatMap((n) => (n.type === 'text' || n.type === 'heading' || n.type === 'empty' ? [n.text] : []))
