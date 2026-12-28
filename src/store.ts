@@ -41,6 +41,10 @@ export type Artifact = {
   dir: string
 }
 
+// One whose artifact.json can't be read as one: listed by its folder's name, and only ever looked at. Nothing here writes
+// to its folder, so whatever is left in it can still be saved by hand.
+export type DamagedArtifact = { damaged: true; slug: string; title: string; spaceId: string; dir: string }
+
 const DIR = 'artifacts'
 const META = 'artifact.json'
 // The content of a JSON artifact called "artifact", which before 1.1.1 went to META's own file and was lost.
@@ -171,16 +175,33 @@ function recoverContent(dir: string, artifact: Shape) {
   copyFileSync(existsSync(left) ? left : join(dir, META), to)
 }
 
-function readMeta(host: ExtensionHost, root: string, slug: string, spaceId: string): Artifact | undefined {
+type Meta = Partial<Artifact> & { versions: ArtifactVersion[]; layout?: unknown }
+
+const isVersion = (v: Partial<ArtifactVersion> | null) => typeof v?.n === 'number' && typeof v.at === 'string' && !Number.isNaN(Date.parse(v.at))
+
+// What an artifact.json holds, if it's whole: details with at least one version, each with its number and date.
+function parseMeta(text: string): Meta | undefined {
+  try {
+    const meta = JSON.parse(text) as Meta | null
+    return Array.isArray(meta?.versions) && meta.versions.length > 0 && meta.versions.every(isVersion) ? meta : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readMeta(host: ExtensionHost, root: string, slug: string, spaceId: string): Artifact | DamagedArtifact | undefined {
   const dir = join(root, slug)
   try {
-    const meta = JSON.parse(readFileSync(join(dir, META), 'utf8')) as Partial<Artifact> & { layout?: unknown }
+    // A folder without one isn't an artifact (yet).
+    if (!existsSync(join(dir, META))) return undefined
+    const meta = parseMeta(readFileSync(join(dir, META), 'utf8'))
+    if (!meta) return { damaged: true, slug, title: slug, spaceId, dir }
     // Artifacts from before types were all HTML pages (with a kind, such as chart, that's no longer shown).
     const type = typeOf(meta.type) ?? 'html'
     const language = type === 'code' && typeof meta.language === 'string' ? meta.language : undefined
     const kind = { type, ...(language && { language }) }
     const moving = meta.layout !== LAYOUT
-    const saved = (Array.isArray(meta.versions) ? meta.versions : []).filter((v): v is ArtifactVersion => typeof v?.n === 'number')
+    const saved = meta.versions
     // Before the layout, a version whose file was gone was left out, and the latest was the last one there: still so. A
     // file already moved by a move cut off halfway counts as there.
     const last = Math.max(...saved.map((v) => v.n))
@@ -212,15 +233,23 @@ function readMeta(host: ExtensionHost, root: string, slug: string, spaceId: stri
 
 export const latest = (artifact: Pick<Artifact, 'versions'>) => artifact.versions.at(-1)!
 
-/** A space's artifacts, the latest changed first. */
-export function artifactsIn(host: ExtensionHost, spaceId: string): Artifact[] {
+/** A space's artifacts, the latest changed first, and apart from them the damaged ones, by name. */
+export function readArtifacts(host: ExtensionHost, spaceId: string): { artifacts: Artifact[]; damaged: DamagedArtifact[] } {
   const root = rootOf(host, spaceId)
-  if (!existsSync(root)) return []
-  return readdirSync(root, { withFileTypes: true })
+  if (!existsSync(root)) return { artifacts: [], damaged: [] }
+  const all = readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
     .flatMap((entry) => readMeta(host, root, entry.name, spaceId) ?? [])
-    .sort((a, b) => latest(b).at.localeCompare(latest(a).at) || a.title.localeCompare(b.title))
+  return {
+    artifacts: all
+      .filter((a): a is Artifact => !('damaged' in a))
+      .sort((a, b) => latest(b).at.localeCompare(latest(a).at) || a.title.localeCompare(b.title)),
+    damaged: all.filter((a): a is DamagedArtifact => 'damaged' in a).sort((a, b) => a.title.localeCompare(b.title)),
+  }
 }
+
+/** A space's artifacts, the latest changed first. */
+export const artifactsIn = (host: ExtensionHost, spaceId: string) => readArtifacts(host, spaceId).artifacts
 
 export const contentOf = (artifact: Artifact, version = latest(artifact).n) => readFileSync(pathOf(artifact, version), 'utf8')
 
