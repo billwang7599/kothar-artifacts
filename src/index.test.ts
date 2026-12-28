@@ -451,13 +451,23 @@ it('keeps a library of every space’s artifacts in a popup, filtered by space a
   expect(JSON.stringify(messages)).toContain('That artifact is gone')
 })
 
-it('says the library is empty only when no space has any', async () => {
-  const { library } = await start()
-  const view = await library('main')
-  // The list and search stay drawn, empty; the one empty state is in the main pane.
-  expect(nodeOf(view, 'search')).toBeDefined()
-  expect(nodeOf(view, 'list')).toMatchObject({ items: [] })
-  expect(nodeOf(view, 'empty')).toMatchObject({ title: 'No artifacts yet', text: expect.stringContaining('Artifacts are made in spaces') })
+it('says what artifacts are and how to get one, and nothing else, while no space has any', async () => {
+  const { library, create, panel, tool } = await start()
+  // In Home, which keeps none, it says where they're made.
+  expect(await library('main')).toEqual({ type: 'empty', title: 'No artifacts yet', text: expect.stringMatching(/^Artifacts are things agents make.*ask in a space’s chat/) })
+  const app = create('App')
+  expect(await library(app)).toEqual({ type: 'empty', title: 'No artifacts yet', text: expect.stringMatching(/^Artifacts are things agents make.*“Make an artifact that/) })
+  // The panel beside the chat says it too, with no internet switch until there's an artifact.
+  let beside = await panel(app)
+  expect(nodeOf(beside, 'list')!.empty).toContain('Artifacts are things agents make')
+  expect(nodeOf(beside, 'switch')).toBeUndefined()
+  await tool(app, 'create_artifact', { title: 'One', type: 'html', content: '<p/>' })
+  beside = await panel(app, { name: 'list', value: true })
+  expect(nodeOf(beside, 'switch')).toMatchObject({ setting: 'web' })
+  expect(nodeOf(await library(app), 'switch')).toMatchObject({ setting: 'web' })
+  // Gone again with the last one.
+  await library(app, { name: 'delete', value: `${app}/one` })
+  expect((await library(app)).type).toBe('empty')
 })
 
 it('shows a page’s error and sends it to the agent that made that version to fix', async () => {
@@ -550,12 +560,23 @@ it('expands a page to fill the window, at the version shown, from its header or 
   await library(app, expand.action)
   let page = await panel(app, undefined, 'page')
   expect(texts(page)).toEqual(['Lesson', 'v1'])
+  // Expanded from the library, it has the way back: the library opens again, still on that artifact and version.
+  const back = button(page, '← Artifacts')!
+  expect(back).toMatchObject({ popup: 'library' })
+  await panel(app, back.action, 'page')
+  view = await library(app)
+  expect(texts(view)).toContain('v1 of 2')
   expect(nodeOf(page, 'html')).toMatchObject({ html: '<p>one</p>', label: 'Lesson', errors: `error:${app}/lesson@1` })
   expect(button(page, 'Open in browser')).toMatchObject({ icon: 'external' })
 
   // From a card, straight to the page panel: the latest version, and no version line for an artifact with one.
   page = await panel(app, { name: 'expand', value: { space: app, slug: 'counter', version: 1 } }, 'page')
   expect(texts(page)).toEqual(['Counter'])
+  expect(button(page, '← Artifacts')).toBeUndefined()
+  // Nor from the panel beside the chat, which is still there once the page closes.
+  await panel(app, { name: 'expand', value: { space: app, slug: 'counter', version: 1 } })
+  page = await panel(app, undefined, 'page')
+  expect(button(page, '← Artifacts')).toBeUndefined()
   expect(nodeOf(page, 'html')!.libraries).toEqual(['tailwind', 'react'])
   // A React page needs Kothar's libraries, so it doesn't open in a browser.
   expect(button(page, 'Open in browser')).toBeUndefined()

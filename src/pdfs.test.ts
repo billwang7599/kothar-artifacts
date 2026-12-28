@@ -84,7 +84,7 @@ it('leaves out node_modules, dot folders, uploads, other kinds and PDFs outside 
   })
   const view = await library(id)
   expect(listed(view)).toEqual([])
-  expect(texts(view)).toContain('Ask an agent in this space for a page, app, chart, diagram or document.')
+  expect(nodeOf(view, 'empty')?.title).toBe('No artifacts yet')
 })
 
 it('leaves out a PDF git already had in a checkout, and lists one changed or made there', async () => {

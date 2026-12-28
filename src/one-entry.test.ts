@@ -111,6 +111,8 @@ it('says a space has none yet, and offers all spaces when others have some', asy
   expect(heading(view)).toBe('Empty')
   expect(nodeOf(view, 'list')).toMatchObject({ items: [] })
   const none = nodeOf(view, 'empty')!
+  expect(none.text).toMatch(/^Artifacts are things agents make/)
+  expect(switchOf(view)).toBeUndefined()
   expect(none).toMatchObject({ title: 'No artifacts in this space yet', action: { label: 'Show all spaces', action: { name: 'space', value: null } } })
   view = await library(empty, none.action!.action)
   expect(folders(view).map((f) => f.split(':')[0])).toEqual(['Empty', 'Other', 'App'])
