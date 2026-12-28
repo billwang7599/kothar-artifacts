@@ -26,6 +26,7 @@ import {
   MIME,
   needSpace,
   pathOf,
+  readArtifacts,
   removeArtifact,
   renameArtifact,
   spaceOf,
@@ -35,6 +36,7 @@ import {
   type Artifact,
   type ArtifactType,
   type ArtifactVersion,
+  type DamagedArtifact,
 } from './store.ts'
 
 // What agents make for the user to look at, use or keep, as Claude's artifacts are: web pages and small apps, React
@@ -79,12 +81,17 @@ type LibraryState = ViewState & { space?: string; picked?: boolean }
 type PageState = ViewState & { library?: boolean }
 
 // What the lists hold: artifacts, and files the space made (a PDF), which have one version, the file as it is now.
-type Entry = Artifact | FileArtifact
+// A damaged artifact has nothing but its name and its folder.
+type Entry = Artifact | FileArtifact | DamagedArtifact
 const isFile = (entry: Entry): entry is FileArtifact => 'file' in entry
-const changedAt = (entry: Entry) => (isFile(entry) ? entry.changedAt : latest(entry).at)
-/** A space's artifacts and the files it made, the latest changed first. */
-const entriesIn = (host: ExtensionHost, spaceId: string): Entry[] =>
-  [...artifactsIn(host, spaceId), ...filesIn(host, spaceId)].sort((a, b) => changedAt(b).localeCompare(changedAt(a)) || a.title.localeCompare(b.title))
+const isDamaged = (entry: Entry): entry is DamagedArtifact => 'damaged' in entry
+// A damaged one's is unknown, so it's listed last and never opens by itself before a whole one.
+const changedAt = (entry: Entry) => (isDamaged(entry) ? '' : isFile(entry) ? entry.changedAt : latest(entry).at)
+/** A space's artifacts and the files it made, the latest changed first, damaged ones last. */
+const entriesIn = (host: ExtensionHost, spaceId: string): Entry[] => {
+  const { artifacts, damaged } = readArtifacts(host, spaceId)
+  return [...artifacts, ...filesIn(host, spaceId), ...damaged].sort((a, b) => changedAt(b).localeCompare(changedAt(a)) || a.title.localeCompare(b.title))
+}
 
 // The popup a page expands into, filling the window, and the keys of Expand (⌘⇧F, Ctrl+Shift+F elsewhere): the
 // Actions entry's, the card's button's, and shown on the header's icon.
@@ -125,6 +132,11 @@ const PLACEHOLDER: Record<ArtifactType, string> = {
 // What the lists say before there's anything in them: what artifacts are, then how to get one.
 const WHAT = 'Artifacts are things agents make for you to use or keep: pages, small apps, charts, diagrams and documents.'
 const HOW = 'Ask in the chat, such as “Make an artifact that explains how this project works”, and it opens here.'
+
+// An artifact whose artifact.json can't be read: what its row and its view say.
+const DAMAGED = 'Damaged'
+const DAMAGED_TITLE = 'This artifact is damaged'
+const DAMAGED_TEXT = 'Kothar can’t read its artifact.json file, so it can’t show it here. Its files are kept as they are, in this folder:'
 
 export const toolDescription = {
   create:
@@ -287,9 +299,9 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     ...(opensInBrowser(artifact) ? [{ label: 'Open in browser', icon: 'external', panel: PAGE, open: false, action: { name: 'browser', value: at } }] : []),
   ]
 
-  const badgeOf = (artifact: Entry) =>
+  const badgeOf = (artifact: Artifact | FileArtifact) =>
     isFile(artifact) ? artifact.kind : artifact.type === 'code' && artifact.language ? artifact.language : TYPE_LABEL[artifact.type]
-  const searchText = (a: Entry) => (isFile(a) ? `${a.title} ${a.kind} ${a.path}` : `${a.title} ${a.description} ${a.type} ${a.language ?? ''}`)
+  const searchText = (a: Entry) => (isDamaged(a) ? `${a.title} damaged` : isFile(a) ? `${a.title} ${a.kind} ${a.path}` : `${a.title} ${a.description} ${a.type} ${a.language ?? ''}`)
 
   // Artifacts and files in these spaces matching the search, the latest changed first.
   const matching = (host: ExtensionHost, where: { id: string }[], query: string) => {
@@ -306,11 +318,12 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     key: keyOf(artifact),
     label: artifact.title,
     detail: isFile(artifact) && !badge ? [artifact.kind, detail].filter(Boolean).join(' · ') : detail,
-    ...(badge && { badges: [{ text: badgeOf(artifact), tone: 'muted' as const }] }),
+    ...(badge && !isDamaged(artifact) && { badges: [{ text: badgeOf(artifact), tone: 'muted' as const }] }),
     selected: isOpen(state, artifact),
     action: { name: 'open', value: { space: artifact.spaceId, slug: artifact.slug } },
-    // An artifact renames in place in the list (double-click, F2, or Rename on right-click); a file keeps its name.
-    ...(!isFile(artifact) && { rename: { value: artifact.title } }),
+    // An artifact renames in place in the list (double-click, F2, or Rename on right-click); a file or a damaged one
+    // keeps its name.
+    ...(!isFile(artifact) && !isDamaged(artifact) && { rename: { value: artifact.title } }),
   })
 
   // The dock's list: this space's artifacts, searched. Every space's are in the library.
@@ -339,7 +352,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
           ],
         },
         { type: 'search', key: space.id, value: state.query, placeholder: 'Search this space', action: 'search' },
-        { type: 'list', label: 'Artifacts', items: found.map((a) => itemOf(a, state, isFile(a) ? host.time.ago(a.changedAt) : `v${latest(a).n} · ${host.time.ago(latest(a).at)}`)), empty, rename: RENAME_ROW },
+        { type: 'list', label: 'Artifacts', items: found.map((a) => itemOf(a, state, isDamaged(a) ? DAMAGED : isFile(a) ? host.time.ago(a.changedAt) : `v${latest(a).n} · ${host.time.ago(latest(a).at)}`)), empty, rename: RENAME_ROW },
         ...web,
       ],
     }
@@ -639,9 +652,21 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     }
   }
 
-  // An entry's view: an artifact's, or a file's.
+  // A damaged artifact: what's wrong and where its files are. No button here changes them.
+  const damagedView = (artifact: DamagedArtifact, { back }: { back?: ExtensionView } = {}): ExtensionView => ({
+    type: 'stack',
+    gap: 'normal',
+    children: [
+      { type: 'row', children: [...(back ? [back] : []), { type: 'heading', text: artifact.title }] },
+      { type: 'text', text: DAMAGED_TITLE },
+      { type: 'text', text: DAMAGED_TEXT, small: true, tone: 'muted' },
+      { type: 'text', text: artifact.dir, mono: true, small: true, tone: 'muted', copy: true, reveal: true },
+    ],
+  })
+
+  // An entry's view: an artifact's, a file's, or a damaged one's.
   const entryView = (host: ExtensionHost, chat: ChatDetail, entry: Entry, state: ViewState, where: { back?: ExtensionView; beside?: boolean }) =>
-    isFile(entry) ? fileView(host, entry, where) : artifactView(host, chat, entry, state, where)
+    isDamaged(entry) ? damagedView(entry, where) : isFile(entry) ? fileView(host, entry, where) : artifactView(host, chat, entry, state, where)
 
   // The orders the library's side list can be in: the folders at All, and a folder's artifacts (or a search's). Today's
   // is the default.
@@ -665,7 +690,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     const found = sortRows(matching(host, where, library.query), artifactOrder(host), {
       changed: (a) => changedAt(a),
       name: (a) => a.title,
-      created: (a) => a.createdAt,
+      created: (a) => (isDamaged(a) ? '' : a.createdAt),
     })
     const searching = library.query.trim() !== ''
     const open = library.open && found.find((a) => isOpen(library, a))
@@ -737,7 +762,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
                 : ({
                     type: 'list',
                     label: 'Artifacts',
-                    items: found.map((a) => itemOf(a, library, [!library.space && names.get(a.spaceId), host.time.ago(changedAt(a))].filter(Boolean).join(' · '), false)),
+                    items: found.map((a) => itemOf(a, library, [!library.space && names.get(a.spaceId), isDamaged(a) ? DAMAGED : host.time.ago(changedAt(a))].filter(Boolean).join(' · '), false)),
                     rename: RENAME_ROW,
                     ...(!none && { empty: 'Nothing matches.' }),
                   } as ExtensionView),
@@ -761,6 +786,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
   // from there, and Open in browser at its end; then the page, filling the rest of the window.
   const pageView = (host: ExtensionHost, state: PageState | undefined): ExtensionView => {
     const found = state?.open && host.chat(state.open.space) ? entriesIn(host, state.open.space).find((a) => a.slug === state.open!.slug) : undefined
+    if (found && isDamaged(found)) return damagedView(found)
     if (!found || isFile(found) || !drawsAsPage(found)) return { type: 'empty', text: 'This artifact is gone.' }
     const shown = found.versions.find((v) => v.n === state!.version) ?? latest(found)
     const at = { space: found.spaceId, slug: found.slug, version: shown.n }
@@ -804,15 +830,21 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
     if (!found) throw new Error('That artifact is gone')
     return found
   }
+  // An entry that can be read: a damaged one is only looked at, so its files stay as they are.
+  const whole = (entry: Entry) => {
+    if (isDamaged(entry)) throw new Error(`${entry.title} is damaged. Its files are in ${entry.dir}`)
+    return entry
+  }
   // An artifact, not a file: what versions, edits and asks work on.
-  const madeArtifact = (entry: Entry) => {
+  const madeArtifact = (given: Entry) => {
+    const entry = whole(given)
     if (isFile(entry)) throw new Error(`${entry.title} is a file; it has no versions`)
     return entry
   }
 
   const openIn = (state: ViewState, artifact: Entry, version?: unknown) => {
     Object.assign(state, { open: { space: artifact.spaceId, slug: artifact.slug }, tab: 'preview' })
-    if (!isFile(artifact) && typeof version === 'number' && version !== latest(artifact).n && artifact.versions.some((v) => v.n === version)) state.version = version
+    if (!isFile(artifact) && !isDamaged(artifact) && typeof version === 'number' && version !== latest(artifact).n && artifact.versions.some((v) => v.n === version)) state.version = version
     else delete state.version
   }
 
@@ -919,7 +951,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
         // An artifact's version in the browser, or a file in the default app for its kind: the one the action names
         // (a header's or a card's button), else the one open.
         const given = action.value === undefined ? undefined : (action.value as { version?: unknown })
-        const open = given ? named(host, given) : entry()
+        const open = whole(given ? named(host, given) : entry())
         const version = given ? given.version : versionOf(open)
         const path = isFile(open) ? open.path : pathOf(open, shownOf(open, version)?.n ?? latest(open).n)
         const [command, args] = openerFor(platform, path)
@@ -937,7 +969,7 @@ export function createArtifactsExtension({ platform = process.platform }: { plat
       }
       case 'delete': {
         const [goneSpace, goneSlug] = String(action.value ?? '').split('/')
-        const gone = named(host, { space: goneSpace, slug: goneSlug })
+        const gone = whole(named(host, { space: goneSpace, slug: goneSlug }))
         // A file leaves the list and stays on disk; an artifact goes with its files.
         if (isFile(gone)) hideFile(host, gone)
         else removeArtifact(gone)
